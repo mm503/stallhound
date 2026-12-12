@@ -48,7 +48,10 @@ func TestParallelBatchCatchesStuckConnection(t *testing.T) {
 			w.Write(blob[200_000 : 2<<20])
 			return
 		}
-		http.ServeContent(w, r, "blob", time.Time{}, bytes.NewReader(blob))
+		// Pace the healthy transfers so their goodput is set here and not by
+		// scheduler noise: unpaced, a loopback transfer takes a few ms and a
+		// sibling delayed on a busy CI runner reads as slow.
+		http.ServeContent(pacedWriter{w}, r, "blob", time.Time{}, bytes.NewReader(blob))
 	}))
 	defer srv.Close()
 
@@ -98,6 +101,16 @@ func TestParallelBatchCatchesStuckConnection(t *testing.T) {
 	if e.Budget.Used() < 16<<20 {
 		t.Errorf("budget counted %d bytes for 16 MiB of transfers", e.Budget.Used())
 	}
+}
+
+// pacedWriter sleeps after each write. io.Copy writes in 32 KiB chunks, so
+// a 2 MiB response takes about 64 x 4 ms.
+type pacedWriter struct{ http.ResponseWriter }
+
+func (p pacedWriter) Write(b []byte) (int, error) {
+	n, err := p.ResponseWriter.Write(b)
+	time.Sleep(4 * time.Millisecond)
+	return n, err
 }
 
 func TestFailureKinds(t *testing.T) {
