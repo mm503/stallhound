@@ -3,16 +3,26 @@ name: release
 # release-please keeps a release pull request up to date from the
 # conventional commits on main. Merging that pull request tags the version,
 # publishes the GitHub release and attaches the Linux binaries.
+#
+# If the binaries are missing from a release (for example release-please
+# created it but then failed), run this workflow by hand with the tag to
+# build and attach them again.
 
 on:
   push:
     branches: [main]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing release tag to build and attach binaries for, e.g. v0.1.0
+        required: true
 
 permissions:
   contents: read
 
 jobs:
   release-please:
+    if: github.event_name == 'push'
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -29,16 +39,19 @@ jobs:
 
   binaries:
     needs: release-please
-    if: needs.release-please.outputs.release_created == 'true'
+    if: >-
+      always() &&
+      (github.event_name == 'workflow_dispatch' ||
+       needs.release-please.outputs.release_created == 'true')
     runs-on: ubuntu-latest
     permissions:
       contents: write
     env:
-      TAG: ${{ needs.release-please.outputs.tag_name }}
+      TAG: ${{ inputs.tag || needs.release-please.outputs.tag_name }}
     steps:
       - uses: actions/checkout@v7
         with:
-          ref: ${{ needs.release-please.outputs.tag_name }}
+          ref: refs/tags/${{ inputs.tag || needs.release-please.outputs.tag_name }}
       - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
