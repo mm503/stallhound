@@ -30,6 +30,9 @@ type Batch struct {
 	Stats  classify.Stats
 	// Obs are DNS observations made while preparing the batch.
 	Obs []record.Obs
+	// Refused is the HTTP status (429 or 403) with which the target refused
+	// some of the batch, or 0. Such a batch says nothing about the path.
+	Refused int
 }
 
 // BatchOpts adjust a batch for follow-up tests.
@@ -173,15 +176,23 @@ func (e *Env) failedBatch(t *config.Target, family, probeName, retest string, er
 	}
 	b := &Batch{ID: c.Batch, Target: t, Family: family, Start: now, Conns: []*record.Conn{c},
 		Series: map[*record.Conn][]tcpinfo.Sample{}}
+	if se, ok := err.(*StatusError); ok && backOffStatus(se.Code) {
+		b.Refused = se.Code
+		e.backOff(t, se.Code)
+	}
 	b.Stats = classify.Batch(b.Conns, e.Cfg.Classify)
 	return b
 }
 
-func (e *Env) noteStatus(t *config.Target, code int) {
-	if code == http.StatusTooManyRequests || code == http.StatusForbidden {
-		e.Budget.BackOff(t.Name, time.Hour)
-		e.Log.Warn("target asked us to back off; pausing it for 1h", "target", t.Name, "status", code)
-	}
+// backOffStatus reports whether a target answering code is asking us to
+// stop: rate limiting or a block.
+func backOffStatus(code int) bool {
+	return code == http.StatusTooManyRequests || code == http.StatusForbidden
+}
+
+func (e *Env) backOff(t *config.Target, code int) {
+	e.Budget.BackOff(t.Name, time.Hour)
+	e.Log.Warn("target asked us to back off; pausing it for 1h", "target", t.Name, "status", code)
 }
 
 func (e *Env) finish(ctx context.Context, b *Batch, results []*FlowResult) *Batch {
@@ -189,9 +200,14 @@ func (e *Env) finish(ctx context.Context, b *Batch, results []*FlowResult) *Batc
 		if ip, err := netip.ParseAddrPort(r.Rec.Remote); err == nil {
 			r.Rec.ASN = e.ASN.Lookup(ctx, ip.Addr().Unmap())
 		}
-		e.noteStatus(b.Target, r.Status)
+		if b.Refused == 0 && backOffStatus(r.Status) {
+			b.Refused = r.Status
+		}
 		b.Conns = append(b.Conns, r.Rec)
 		b.Series[r.Rec] = r.Series
+	}
+	if b.Refused != 0 {
+		e.backOff(b.Target, b.Refused) // once per batch, not once per flow
 	}
 	b.Stats = classify.Batch(b.Conns, e.Cfg.Classify)
 	return b
@@ -203,9 +219,6 @@ func (e *Env) finish(ctx context.Context, b *Batch, results []*FlowResult) *Batc
 func (e *Env) RunParallel(ctx context.Context, t *config.Target, family string, o BatchOpts) *Batch {
 	p, err := e.prepare(ctx, t, family)
 	if err != nil {
-		if se, ok := err.(*StatusError); ok {
-			e.noteStatus(t, se.Code)
-		}
 		return e.failedBatch(t, family, config.KindHTTPParallel, o.Retest, err)
 	}
 	ips := p.ips
@@ -330,12 +343,9 @@ func (e *Env) Validate(ctx context.Context, t *config.Target, family string) err
 			return wrap(err)
 		}
 		if t.Kind == config.KindTCPConnect {
-			c, err := (&net.Dialer{Timeout: 5 * time.Second}).DialContext(ctx, network(family),
-				netip.AddrPortFrom(ips[0], portOf(t.Addr)).String())
-			if err != nil {
+			if err := dialCheck(ctx, ips[0], portOf(t.Addr), family); err != nil {
 				return wrap(err)
 			}
-			c.Close()
 		}
 		return nil
 	}
@@ -344,6 +354,20 @@ func (e *Env) Validate(ctx context.Context, t *config.Target, family string) err
 		return wrap(err)
 	}
 	if t.Kind == config.KindUpload {
+		// resolveURL sends nothing for an upload, so connect once to learn
+		// whether this family has a route; otherwise a family the host
+		// cannot use would fail every scheduled upload.
+		u, _ := url.Parse(final)
+		ips, err := e.DNS.Lookup(ctx, u.Hostname(), family)
+		if err == nil && len(ips) == 0 {
+			err = fmt.Errorf("no such host %s (%s)", u.Hostname(), family)
+		}
+		if err == nil {
+			err = dialCheck(ctx, ips[0], urlPort(u), family)
+		}
+		if err != nil {
+			return wrap(err)
+		}
 		return nil
 	}
 	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, final, nil)
@@ -355,8 +379,6 @@ func (e *Env) Validate(ctx context.Context, t *config.Target, family string) err
 		return wrap(err)
 	}
 	defer resp.Body.Close()
-	n, _ := io.Copy(io.Discard, io.LimitReader(resp.Body, 2<<20))
-	e.Budget.Add(n)
 	// A server that ignores Range is still usable when the URL itself bounds
 	// the object to about the configured size (speed.cloudflare.com/__down).
 	bounded := resp.StatusCode == http.StatusOK && resp.ContentLength >= 1<<20 &&
@@ -364,10 +386,40 @@ func (e *Env) Validate(ctx context.Context, t *config.Target, family string) err
 	if resp.StatusCode != http.StatusPartialContent && !bounded {
 		return &ErrUnsuitable{fmt.Sprintf("no Range support: HTTP %d for a Range request", resp.StatusCode)}
 	}
+	// Read only the first MiB: a bounded object sends all of itself.
+	n, err := io.Copy(io.Discard, io.LimitReader(resp.Body, 1<<20))
+	e.Budget.Add(n)
+	if err != nil {
+		// A transfer that stalls or breaks here may be the very fault we are
+		// here to observe, not a property of the object.
+		return wrap(fmt.Errorf("reading the 1 MiB range after %d bytes: %w", n, err))
+	}
 	if n != 1<<20 {
 		return &ErrUnsuitable{fmt.Sprintf("object too small: got %d bytes of a 1 MiB range", n)}
 	}
 	return nil
+}
+
+// dialCheck opens and closes one TCP connection over family.
+func dialCheck(ctx context.Context, ip netip.Addr, port uint16, family string) error {
+	c, err := (&net.Dialer{Timeout: 5 * time.Second}).DialContext(ctx, network(family),
+		netip.AddrPortFrom(ip, port).String())
+	if err != nil {
+		return err
+	}
+	return c.Close()
+}
+
+// urlPort is the TCP port of an http or https URL.
+func urlPort(u *url.URL) uint16 {
+	if p := u.Port(); p != "" {
+		n, _ := net.LookupPort("tcp", p)
+		return uint16(n)
+	}
+	if u.Scheme == "http" {
+		return 80
+	}
+	return 443
 }
 
 func portOf(hostport string) uint16 {
