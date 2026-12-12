@@ -1,0 +1,192 @@
+package probe
+
+import (
+	"bytes"
+	"context"
+	"io"
+	"log/slog"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/mm503/stallhound/internal/config"
+	"github.com/mm503/stallhound/internal/record"
+)
+
+func testEnv(t *testing.T, targets string) *Env {
+	t.Helper()
+	cfg, err := config.Parse([]byte("data_dir: " + t.TempDir() + "\nasn_lookup: off\nhost_label: test\ntargets:\n" + targets))
+	if err != nil {
+		t.Fatal(err)
+	}
+	e := NewEnv(cfg, "test", slog.New(slog.NewTextHandler(io.Discard, nil)))
+	e.Budget = NewBudget(cfg)
+	return e
+}
+
+// One of eight parallel downloads stalls mid-transfer; its siblings finish.
+// This is the motivating incident in miniature (v0.1 acceptance).
+func TestParallelBatchCatchesStuckConnection(t *testing.T) {
+	blob := bytes.Repeat([]byte{0xa5}, 4<<20)
+	var transfers atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("User-Agent") != "stallhound/test" {
+			t.Errorf("User-Agent = %q", r.Header.Get("User-Agent"))
+		}
+		if r.Header.Get("Range") != "bytes=0-0" && transfers.Add(1) == 3 {
+			// The stuck one: some data, a 3 s hole, then the rest.
+			w.Header().Set("Content-Range", "bytes 0-2097151/4194304")
+			w.Header().Set("Content-Length", "2097152")
+			w.WriteHeader(http.StatusPartialContent)
+			w.Write(blob[:200_000])
+			w.(http.Flusher).Flush()
+			time.Sleep(3 * time.Second)
+			w.Write(blob[200_000 : 2<<20])
+			return
+		}
+		http.ServeContent(w, r, "blob", time.Time{}, bytes.NewReader(blob))
+	}))
+	defer srv.Close()
+
+	e := testEnv(t, "  - {name: local, group: fastly, kind: http_parallel, url: \""+srv.URL+"/blob\", range: 2MiB, timeout: 10s, families: [ipv4]}\n")
+	tgt := e.Cfg.Target("local")
+	if err := e.Validate(context.Background(), tgt, "ipv4"); err != nil {
+		t.Fatalf("validate: %v", err)
+	}
+	b := e.RunParallel(context.Background(), tgt, "ipv4", BatchOpts{})
+	if len(b.Conns) != 8 {
+		t.Fatalf("%d connections, want 8", len(b.Conns))
+	}
+	stalled := 0
+	ports := map[string]bool{}
+	for _, c := range b.Conns {
+		_, port, _ := net.SplitHostPort(c.Local)
+		ports[port] = true
+		if port < "47000" || port > "47999" {
+			t.Errorf("local port %s outside the probe range", port)
+		}
+		switch c.Class {
+		case record.ClassStalled:
+			stalled++
+			if c.LongestStallMs < 2500 || c.LongestStallMs > 4000 {
+				t.Errorf("stall = %.0f ms, want about 3000", c.LongestStallMs)
+			}
+			if !c.Complete || c.Bytes != 2<<20 {
+				t.Errorf("stuck connection: complete=%v bytes=%d", c.Complete, c.Bytes)
+			}
+			if len(b.Series[c]) < 25 {
+				t.Errorf("only %d TCP_INFO samples for a 3 s connection", len(b.Series[c]))
+			}
+		case record.ClassOK:
+			if c.Bytes != 2<<20 || c.ConnectMs == nil || c.TTFBMs == nil || c.BatchMedianMbps == 0 {
+				t.Errorf("healthy sibling incomplete: %+v", c)
+			}
+		default:
+			t.Errorf("unexpected class %s (%s %s)", c.Class, c.ErrKind, c.Err)
+		}
+	}
+	if stalled != 1 {
+		t.Errorf("%d stalled connections, want exactly 1", stalled)
+	}
+	if len(ports) != 8 {
+		t.Errorf("connections shared local ports: %v", ports)
+	}
+	if e.Budget.Used() < 16<<20 {
+		t.Errorf("budget counted %d bytes for 16 MiB of transfers", e.Budget.Used())
+	}
+}
+
+func TestFailureKinds(t *testing.T) {
+	// A server that accepts the request and never answers.
+	hang := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Range") == "bytes=0-0" {
+			w.WriteHeader(http.StatusPartialContent)
+			return
+		}
+		<-r.Context().Done()
+	}))
+	defer hang.Close()
+	// A server that asks us to go away.
+	limited := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusTooManyRequests)
+	}))
+	defer limited.Close()
+	ln, _ := net.Listen("tcp", "127.0.0.1:0")
+	dead := ln.Addr().String()
+	ln.Close()
+
+	e := testEnv(t, strings.Join([]string{
+		"  - {name: hang, kind: http_parallel, url: \"" + hang.URL + "\", flows: 2, timeout: 1s, families: [ipv4]}",
+		"  - {name: limited, kind: http_parallel, url: \"" + limited.URL + "\", flows: 2, families: [ipv4]}",
+		"  - {name: dead, kind: tcp_connect, addr: \"" + dead + "\", families: [ipv4]}",
+		"  - {name: alive, kind: tcp_connect, addr: \"" + strings.TrimPrefix(hang.URL, "http://") + "\", families: [ipv4]}",
+	}, "\n")+"\n")
+	ctx := context.Background()
+
+	b := e.RunParallel(ctx, e.Cfg.Target("hang"), "ipv4", BatchOpts{})
+	for _, c := range b.Conns {
+		if c.Class != record.ClassFailed || c.ErrKind != record.ErrTTFB || c.ConnectMs == nil {
+			t.Errorf("hung server: class %s, kind %s; want failed with no first byte on an established connection", c.Class, c.ErrKind)
+		}
+	}
+	b = e.RunParallel(ctx, e.Cfg.Target("limited"), "ipv4", BatchOpts{})
+	if b.Conns[0].Class != record.ClassFailed {
+		t.Errorf("429: class %s", b.Conns[0].Class)
+	}
+	if ok, why := e.Budget.HeavyAllowed("limited"); ok {
+		t.Error("a 429 must back the target off for an hour")
+	} else if why == "" {
+		t.Error("no reason given")
+	}
+	if c := e.RunConnect(ctx, e.Cfg.Target("dead"), "ipv4"); c.Class != record.ClassFailed || c.ErrKind != record.ErrConnect {
+		t.Errorf("refused connect: class %s kind %s", c.Class, c.ErrKind)
+	}
+	if c := e.RunConnect(ctx, e.Cfg.Target("alive"), "ipv4"); c.Class != record.ClassOK || c.ConnectMs == nil {
+		t.Errorf("connect to a live port: %+v", c)
+	}
+}
+
+func TestUpload(t *testing.T) {
+	var got atomic.Int64
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n, _ := io.Copy(io.Discard, r.Body)
+		got.Store(n)
+	}))
+	defer srv.Close()
+	e := testEnv(t, "  - {name: up, kind: upload, url: \""+srv.URL+"\", size: 3MiB, families: [ipv4]}\n")
+	b := e.RunUpload(context.Background(), e.Cfg.Target("up"), "ipv4")
+	c := b.Conns[0]
+	if got.Load() != 3<<20 || c.Direction != "upload" || c.Class != record.ClassOK || !c.Complete || c.Bytes != 3<<20 {
+		t.Errorf("upload: server got %d; record %+v", got.Load(), c)
+	}
+}
+
+func TestBudget(t *testing.T) {
+	cfg, _ := config.Parse([]byte("data_dir: " + t.TempDir() + "\nbudget: {daily_bytes: 1MiB, quiet_hours: \"19:00-22:00\"}\ntargets: [{name: a, kind: icmp, addr: 1.1.1.1}]"))
+	b := NewBudget(cfg)
+	now := time.Date(2026, 12, 11, 12, 0, 0, 0, time.Local)
+	b.now = func() time.Time { return now }
+	if ok, _ := b.HeavyAllowed("a"); !ok {
+		t.Fatal("fresh budget refused a probe")
+	}
+	b.Add(2 << 20)
+	if ok, why := b.HeavyAllowed("a"); ok || why != "daily budget reached" {
+		t.Errorf("over budget: allowed=%v reason=%q", ok, why)
+	}
+	b.Save()
+	if b2 := NewBudget(cfg); b2.day != "" && b2.day != time.Now().Format("2006-01-02") {
+		t.Errorf("restored usage from another day: %q", b2.day)
+	}
+	now = now.Add(24 * time.Hour)
+	if b.Exhausted() {
+		t.Error("budget did not reset at midnight")
+	}
+	now = time.Date(2026, 12, 12, 20, 0, 0, 0, time.Local)
+	if ok, why := b.HeavyAllowed("a"); ok || why != "quiet hours" {
+		t.Errorf("quiet hours: allowed=%v reason=%q", ok, why)
+	}
+}

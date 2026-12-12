@@ -1,0 +1,204 @@
+// Package probe implements the stallhound probes.
+package probe
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net"
+	"net/netip"
+	"sync"
+	"sync/atomic"
+	"syscall"
+	"time"
+
+	"github.com/mm503/stallhound/internal/config"
+	"github.com/mm503/stallhound/internal/tcpinfo"
+)
+
+// FlowTracker learns which local ports belong to probe connections, so the
+// packet capture keeps probe traffic only.
+type FlowTracker interface {
+	Register(localPort int)
+	Connected(localPort int, remote netip.AddrPort)
+	Release(localPort int)
+}
+
+// Env is what every probe needs.
+type Env struct {
+	Cfg     *config.Config
+	Version string
+	Log     *slog.Logger
+	Flows   FlowTracker // may be nil
+	Budget  *Budget
+	DNS     *Resolver
+	ASN     *ASNResolver
+	// WANLoad returns the latest WAN load ratio, or nil when unknown.
+	WANLoad func() *float64
+
+	portMu   sync.Mutex
+	nextPort int
+	batchSeq atomic.Uint64
+}
+
+// NewEnv builds an Env with its helpers.
+func NewEnv(cfg *config.Config, version string, log *slog.Logger) *Env {
+	e := &Env{Cfg: cfg, Version: version, Log: log, WANLoad: func() *float64 { return nil }}
+	e.nextPort = cfg.Capture.PortLo + int(time.Now().UnixNano()%int64(cfg.Capture.PortHi-cfg.Capture.PortLo+1))
+	e.DNS = NewResolver(cfg.DNS.PublicResolver)
+	e.ASN = NewASNResolver(cfg.ASNLookup != "off")
+	return e
+}
+
+// UserAgent identifies the probe to target operators.
+func (e *Env) UserAgent() string { return "stallhound/" + e.Version }
+
+// NewBatchID returns a short unique batch identifier.
+func (e *Env) NewBatchID() string {
+	return fmt.Sprintf("b-%04x%02x", time.Now().Unix()&0xffff, e.batchSeq.Add(1)&0xff)
+}
+
+func (e *Env) allocPort() int {
+	e.portMu.Lock()
+	defer e.portMu.Unlock()
+	p := e.nextPort
+	e.nextPort++
+	if e.nextPort > e.Cfg.Capture.PortHi {
+		e.nextPort = e.Cfg.Capture.PortLo
+	}
+	return p
+}
+
+// DialOpts select how a probe connection is made.
+type DialOpts struct {
+	Family    string // "ipv4" or "ipv6"
+	SourceIP  string // optional local address (alternate-path tests)
+	LocalPort int    // optional fixed local port (fixed-source-port tests)
+	Timeout   time.Duration
+}
+
+// Conn is an instrumented probe connection: it counts bytes, samples
+// TCP_INFO from dial to close, and tells the capture which port it uses.
+type Conn struct {
+	*net.TCPConn
+	DialStart  time.Time
+	ConnectDur time.Duration
+	LocalPort  int
+
+	env     *Env
+	rx, tx  atomic.Uint64
+	sampler *tcpinfo.Sampler
+	closed  chan struct{}
+	once    sync.Once
+}
+
+func (c *Conn) Read(b []byte) (int, error) {
+	n, err := c.TCPConn.Read(b)
+	c.rx.Add(uint64(n))
+	return n, err
+}
+
+func (c *Conn) Write(b []byte) (int, error) {
+	n, err := c.TCPConn.Write(b)
+	c.tx.Add(uint64(n))
+	return n, err
+}
+
+// Close takes the final TCP_INFO sample, then closes the socket.
+func (c *Conn) Close() error {
+	var err error
+	c.once.Do(func() {
+		c.sampler.Stop()
+		err = c.TCPConn.Close()
+		if c.env.Flows != nil {
+			c.env.Flows.Release(c.LocalPort)
+		}
+		close(c.closed)
+	})
+	return err
+}
+
+// Series returns the TCP_INFO series collected so far.
+func (c *Conn) Series() []tcpinfo.Sample { return c.sampler.Series() }
+
+// WaitClosed waits for the connection to be closed, closing it itself after d.
+func (c *Conn) WaitClosed(d time.Duration) {
+	select {
+	case <-c.closed:
+	case <-time.After(d):
+		c.Close()
+	}
+}
+
+func network(family string) string {
+	if family == "ipv6" {
+		return "tcp6"
+	}
+	return "tcp4"
+}
+
+// Dial opens an instrumented connection to ip:port. The local port comes
+// from the reserved probe range unless a fixed one is requested.
+func (e *Env) Dial(ctx context.Context, addr netip.AddrPort, o DialOpts) (*Conn, error) {
+	if o.Timeout <= 0 {
+		o.Timeout = 10 * time.Second
+	}
+	var src net.IP
+	if o.SourceIP != "" {
+		src = net.ParseIP(o.SourceIP)
+	}
+	attempts := 8
+	if o.LocalPort != 0 {
+		attempts = 1
+	}
+	var lastErr error
+	for range attempts {
+		port := o.LocalPort
+		if port == 0 {
+			port = e.allocPort()
+		}
+		if e.Flows != nil {
+			e.Flows.Register(port)
+		}
+		d := net.Dialer{
+			Timeout:   o.Timeout,
+			KeepAlive: -1,
+			LocalAddr: &net.TCPAddr{IP: src, Port: port},
+			Control:   reuseAddr,
+		}
+		start := time.Now()
+		nc, err := d.DialContext(ctx, network(o.Family), addr.String())
+		if err != nil {
+			if e.Flows != nil {
+				e.Flows.Release(port)
+			}
+			lastErr = err
+			if errors.Is(err, syscall.EADDRINUSE) || errors.Is(err, syscall.EADDRNOTAVAIL) && src == nil {
+				continue // port busy: try the next one
+			}
+			return nil, err
+		}
+		tc := nc.(*net.TCPConn)
+		if e.Flows != nil {
+			e.Flows.Connected(port, addr)
+		}
+		if o.LocalPort != 0 {
+			// Close with a reset so the port is free for the next repeat
+			// instead of sitting in TIME_WAIT.
+			tc.SetLinger(0)
+		}
+		c := &Conn{TCPConn: tc, DialStart: start, ConnectDur: time.Since(start), LocalPort: port,
+			env: e, closed: make(chan struct{})}
+		c.sampler = tcpinfo.Start(start, e.Cfg.Sampling.TCPInfoInterval.D(), tcpinfo.NewReader(tc), &c.rx, &c.tx)
+		return c, nil
+	}
+	return nil, lastErr
+}
+
+// isReset reports whether an error means the peer or a middlebox tore the
+// connection down.
+func isReset(err error) bool {
+	return errors.Is(err, syscall.ECONNRESET) || errors.Is(err, syscall.EPIPE) ||
+		errors.Is(err, syscall.ECONNABORTED)
+}

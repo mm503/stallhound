@@ -1,0 +1,54 @@
+# stallhound on k3s. It must use the host network: the pod overlay's
+# encapsulation and NAT add variables the diagnosis cannot separate.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: stallhound
+  namespace: monitoring
+data:
+  config.yaml: |
+    # paste your configuration here; see deploy/config.example.yaml
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: stallhound
+  namespace: monitoring
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels: {app: stallhound}
+  template:
+    metadata:
+      labels: {app: stallhound}
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "9799"
+    spec:
+      hostNetwork: true
+      dnsPolicy: ClusterFirstWithHostNet
+      nodeSelector:
+        kubernetes.io/hostname: pam   # pin to one node
+      containers:
+        - name: stallhound
+          image: stallhound:latest
+          args: ["run", "-config", "/etc/stallhound/config.yaml"]
+          ports:
+            - {name: metrics, containerPort: 9799, hostPort: 9799}
+          securityContext:
+            capabilities:
+              drop: ["ALL"]
+              add: ["NET_RAW", "NET_ADMIN"]
+          resources:
+            requests: {cpu: 50m, memory: 128Mi}
+            limits: {memory: 512Mi}
+          volumeMounts:
+            - {name: config, mountPath: /etc/stallhound}
+            - {name: data, mountPath: /var/lib/stallhound}
+      volumes:
+        - name: config
+          configMap: {name: stallhound}
+        - name: data
+          hostPath: {path: /var/lib/stallhound, type: DirectoryOrCreate}

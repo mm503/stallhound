@@ -1,0 +1,25 @@
+[Unit]
+Description=stallhound WAN transfer diagnostics
+Documentation=file:///usr/share/doc/stallhound/spec.md
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+ExecStart=/usr/local/bin/stallhound run -config /etc/stallhound/config.yaml
+# A dedicated user: create it with `useradd --system --home /var/lib/stallhound stallhound`.
+# Its ~/.ssh holds the key used by the wan_capture and gateway plugins.
+User=stallhound
+Group=stallhound
+StateDirectory=stallhound
+# Raw sockets for ICMP, traceroute and the capture ring; nothing else from root.
+AmbientCapabilities=CAP_NET_RAW CAP_NET_ADMIN
+CapabilityBoundingSet=CAP_NET_RAW CAP_NET_ADMIN
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+Restart=on-failure
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target

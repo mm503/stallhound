@@ -1,0 +1,47 @@
+package classify
+
+import (
+	"testing"
+
+	"github.com/mm503/stallhound/internal/config"
+	"github.com/mm503/stallhound/internal/record"
+)
+
+func TestClassRules(t *testing.T) {
+	th := config.Default().Classify
+	cases := []struct {
+		name string
+		c    record.Conn
+		want string
+	}{
+		{"connect error", record.Conn{ErrKind: record.ErrConnect}, record.ClassFailed},
+		{"no first byte", record.Conn{ErrKind: record.ErrTTFB}, record.ClassFailed},
+		{"reset", record.Conn{ErrKind: record.ErrReset, GoodputMbps: 700}, record.ClassReset},
+		// The motivating connection: stalled wins over crawl and lossy.
+		{"motivating", record.Conn{ErrKind: record.ErrTimeout, GoodputMbps: 0.17, LongestStallMs: 12900, OOORatio: new(0.29)}, record.ClassStalled},
+		{"crawl", record.Conn{GoodputMbps: 50, OOORatio: new(0.05)}, record.ClassCrawl},
+		{"lossy at full speed", record.Conn{GoodputMbps: 740, OOORatio: new(0.03)}, record.ClassLossy},
+		{"lossy upload", record.Conn{GoodputMbps: 740, UploadLoss: new(0.02)}, record.ClassLossy},
+		{"slow", record.Conn{GoodputMbps: 300, OOORatio: new(0.001)}, record.ClassSlow},
+		{"ok", record.Conn{GoodputMbps: 700, LongestStallMs: 400, OOORatio: new(0.001)}, record.ClassOK},
+	}
+	for _, tc := range cases {
+		if got := Class(&tc.c, 742, th); got != tc.want {
+			t.Errorf("%s: class = %s, want %s", tc.name, got, tc.want)
+		}
+	}
+}
+
+func TestBatch(t *testing.T) {
+	conns := []*record.Conn{{GoodputMbps: 0.17, LongestStallMs: 12900}}
+	for range 7 {
+		conns = append(conns, &record.Conn{GoodputMbps: 742})
+	}
+	st := Batch(conns, config.Default().Classify)
+	if st.MedianMbps != 742 || st.BadShare != 0.125 || st.Shares[record.ClassOK] != 0.875 {
+		t.Errorf("stats = %+v", st)
+	}
+	if conns[0].Class != record.ClassStalled || conns[0].BatchMedianMbps != 742 || conns[1].Class != record.ClassOK {
+		t.Errorf("classes = %s, %s", conns[0].Class, conns[1].Class)
+	}
+}

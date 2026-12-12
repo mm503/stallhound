@@ -1,0 +1,89 @@
+// Package classify assigns each connection a class relative to its batch.
+package classify
+
+import (
+	"math"
+	"sort"
+
+	"github.com/mm503/stallhound/internal/config"
+	"github.com/mm503/stallhound/internal/record"
+)
+
+// Class applies the connection-class rules; the first match wins.
+func Class(c *record.Conn, batchMedian float64, th config.Classify) string {
+	switch c.ErrKind {
+	case record.ErrConnect, record.ErrTLS, record.ErrTTFB, record.ErrHTTP:
+		return record.ClassFailed
+	case record.ErrReset:
+		return record.ClassReset
+	}
+	if c.LongestStallMs >= th.StallSeconds*1000 {
+		return record.ClassStalled
+	}
+	if batchMedian > 0 && c.GoodputMbps < th.CrawlFraction*batchMedian {
+		return record.ClassCrawl
+	}
+	if c.OOORatio != nil && *c.OOORatio > th.OOORatio {
+		return record.ClassLossy
+	}
+	if c.UploadLoss != nil && *c.UploadLoss > th.UploadRetransRatio {
+		return record.ClassLossy
+	}
+	if batchMedian > 0 && c.GoodputMbps < th.SlowFraction*batchMedian {
+		return record.ClassSlow
+	}
+	return record.ClassOK
+}
+
+// Stats summarise one batch.
+type Stats struct {
+	MedianMbps float64            `json:"median_mbps"`
+	MinMbps    float64            `json:"min_mbps"`
+	CoV        float64            `json:"cov"` // coefficient of variation of goodput
+	Shares     map[string]float64 `json:"shares"`
+	BadShare   float64            `json:"bad_share"`
+}
+
+// Batch sets BatchMedianMbps and Class on every connection of a batch and
+// returns the batch statistics. The median is taken over connections that
+// got as far as transferring data.
+func Batch(conns []*record.Conn, th config.Classify) Stats {
+	st := Stats{Shares: map[string]float64{}}
+	var rates []float64
+	for _, c := range conns {
+		switch c.ErrKind {
+		case record.ErrConnect, record.ErrTLS, record.ErrTTFB, record.ErrHTTP:
+		default:
+			rates = append(rates, c.GoodputMbps)
+		}
+	}
+	if len(rates) > 0 {
+		sort.Float64s(rates)
+		st.MinMbps = rates[0]
+		if n := len(rates); n%2 == 1 {
+			st.MedianMbps = rates[n/2]
+		} else {
+			st.MedianMbps = (rates[n/2-1] + rates[n/2]) / 2
+		}
+		var sum, sq float64
+		for _, r := range rates {
+			sum += r
+		}
+		mean := sum / float64(len(rates))
+		for _, r := range rates {
+			sq += (r - mean) * (r - mean)
+		}
+		if mean > 0 {
+			st.CoV = math.Sqrt(sq/float64(len(rates))) / mean
+		}
+	}
+	for _, c := range conns {
+		c.BatchMedianMbps = st.MedianMbps
+		c.Class = Class(c, st.MedianMbps, th)
+		st.Shares[c.Class] += 1 / float64(len(conns))
+		if record.IsBad(c.Class) {
+			st.BadShare += 1 / float64(len(conns))
+		}
+	}
+	return st
+}

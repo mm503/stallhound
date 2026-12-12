@@ -1,0 +1,377 @@
+package probe
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/netip"
+	"net/url"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/mm503/stallhound/internal/classify"
+	"github.com/mm503/stallhound/internal/config"
+	"github.com/mm503/stallhound/internal/record"
+	"github.com/mm503/stallhound/internal/tcpinfo"
+)
+
+// Batch is one finished, classified batch of connections.
+type Batch struct {
+	ID     string
+	Target *config.Target
+	Family string
+	Start  time.Time
+	Conns  []*record.Conn
+	Series map[*record.Conn][]tcpinfo.Sample
+	Stats  classify.Stats
+	// Obs are DNS observations made while preparing the batch.
+	Obs []record.Obs
+}
+
+// BatchOpts adjust a batch for follow-up tests.
+type BatchOpts struct {
+	Flows     int
+	PinIP     netip.Addr // connect only to this edge
+	ExcludeIP netip.Addr // connect to every edge but this one
+	SourceIP  string
+	LocalPort int // fixed local port; flows then run one after another
+	Retest    string
+}
+
+// plainClient makes small uninstrumented requests (tokens, redirects,
+// validation) over one IP family.
+func (e *Env) plainClient(family string) *http.Client {
+	d := &net.Dialer{Timeout: 10 * time.Second}
+	return &http.Client{
+		Timeout: 20 * time.Second,
+		Transport: &http.Transport{
+			DialContext: func(ctx context.Context, _, addr string) (net.Conn, error) {
+				return d.DialContext(ctx, network(family), addr)
+			},
+			DisableKeepAlives: true,
+		},
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
+}
+
+// ghcrToken fetches an anonymous pull token for the repository in a
+// https://ghcr.io/v2/<repo>/blobs/<digest> URL.
+func (e *Env) ghcrToken(ctx context.Context, c *http.Client, u *url.URL) (string, error) {
+	repo, _, ok := strings.Cut(strings.TrimPrefix(u.Path, "/v2/"), "/blobs/")
+	if !ok {
+		return "", fmt.Errorf("ghcr_anonymous needs a /v2/<repo>/blobs/<digest> URL")
+	}
+	tu := fmt.Sprintf("https://%s/token?service=%s&scope=repository:%s:pull", u.Host, u.Host, repo)
+	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, tu, nil)
+	req.Header.Set("User-Agent", e.UserAgent())
+	resp, err := c.Do(req)
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != 200 {
+		return "", &StatusError{resp.StatusCode, "token request"}
+	}
+	var tok struct {
+		Token string `json:"token"`
+	}
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&tok); err != nil || tok.Token == "" {
+		return "", fmt.Errorf("no token in ghcr response")
+	}
+	return tok.Token, nil
+}
+
+// StatusError is an unexpected HTTP status from a target.
+type StatusError struct {
+	Code int
+	What string
+}
+
+func (s *StatusError) Error() string { return fmt.Sprintf("%s: HTTP %d", s.What, s.Code) }
+
+// resolveURL follows authentication and redirects to the URL that actually
+// serves the object, so each flow is a single connection to the CDN edge.
+func (e *Env) resolveURL(ctx context.Context, t *config.Target, family string) (string, http.Header, error) {
+	u, err := url.Parse(t.URL)
+	if err != nil {
+		return "", nil, err
+	}
+	c := e.plainClient(family)
+	hdr := http.Header{}
+	if t.Auth == "ghcr_anonymous" {
+		tok, err := e.ghcrToken(ctx, c, u)
+		if err != nil {
+			return "", nil, err
+		}
+		hdr.Set("Authorization", "Bearer "+tok)
+	}
+	if t.Kind == config.KindUpload {
+		return u.String(), hdr, nil // never replay a POST to discover redirects
+	}
+	for range 5 {
+		req, _ := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
+		req.Header = hdr.Clone()
+		req.Header.Set("User-Agent", e.UserAgent())
+		req.Header.Set("Range", "bytes=0-0")
+		resp, err := c.Do(req)
+		if err != nil {
+			return "", nil, err
+		}
+		io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+		resp.Body.Close()
+		if resp.StatusCode < 300 || resp.StatusCode >= 400 {
+			if resp.StatusCode >= 400 {
+				return "", nil, &StatusError{resp.StatusCode, "resolving " + u.Host}
+			}
+			return u.String(), hdr, nil
+		}
+		next, err := u.Parse(resp.Header.Get("Location"))
+		if err != nil {
+			return "", nil, err
+		}
+		if next.Host != u.Host {
+			hdr = http.Header{} // credentials stay with the host that issued them
+		}
+		u = next
+	}
+	return "", nil, fmt.Errorf("too many redirects")
+}
+
+type prepared struct {
+	url string
+	hdr http.Header
+	ips []netip.Addr
+	obs []record.Obs
+}
+
+func (e *Env) prepare(ctx context.Context, t *config.Target, family string) (*prepared, error) {
+	final, hdr, err := e.resolveURL(ctx, t, family)
+	if err != nil {
+		return nil, err
+	}
+	u, _ := url.Parse(final)
+	ips, obs, err := e.DNS.Probe(ctx, t.Name, u.Hostname(), family)
+	if err != nil || len(ips) == 0 {
+		return nil, fmt.Errorf("resolving %s (%s): %v", u.Hostname(), family, err)
+	}
+	return &prepared{final, hdr, ips, obs}, nil
+}
+
+// failedBatch records a batch that could not even be prepared as one failed
+// connection, so an outage of DNS or the token endpoint is still visible.
+func (e *Env) failedBatch(t *config.Target, family, probeName, retest string, err error) *Batch {
+	now := time.Now()
+	c := &record.Conn{TS: now, Host: e.Cfg.HostLabel, Probe: probeName, Batch: e.NewBatchID(), Target: t.Name,
+		Group: t.Group, Family: family, Direction: "download", ErrKind: record.ErrConnect, Err: err.Error(),
+		Retest: retest, WANLoad: e.WANLoad()}
+	if t.Kind == config.KindUpload {
+		c.Direction = "upload"
+	}
+	b := &Batch{ID: c.Batch, Target: t, Family: family, Start: now, Conns: []*record.Conn{c},
+		Series: map[*record.Conn][]tcpinfo.Sample{}}
+	b.Stats = classify.Batch(b.Conns, e.Cfg.Classify)
+	return b
+}
+
+func (e *Env) noteStatus(t *config.Target, code int) {
+	if code == http.StatusTooManyRequests || code == http.StatusForbidden {
+		e.Budget.BackOff(t.Name, time.Hour)
+		e.Log.Warn("target asked us to back off; pausing it for 1h", "target", t.Name, "status", code)
+	}
+}
+
+func (e *Env) finish(ctx context.Context, b *Batch, results []*FlowResult) *Batch {
+	for _, r := range results {
+		if ip, err := netip.ParseAddrPort(r.Rec.Remote); err == nil {
+			r.Rec.ASN = e.ASN.Lookup(ctx, ip.Addr().Unmap())
+		}
+		e.noteStatus(b.Target, r.Status)
+		b.Conns = append(b.Conns, r.Rec)
+		b.Series[r.Rec] = r.Series
+	}
+	b.Stats = classify.Batch(b.Conns, e.Cfg.Classify)
+	return b
+}
+
+// RunParallel runs one http_parallel batch for one IP family: N connections,
+// each a Range request for the first bytes of the object, spread across the
+// resolved edge IPs.
+func (e *Env) RunParallel(ctx context.Context, t *config.Target, family string, o BatchOpts) *Batch {
+	p, err := e.prepare(ctx, t, family)
+	if err != nil {
+		if se, ok := err.(*StatusError); ok {
+			e.noteStatus(t, se.Code)
+		}
+		return e.failedBatch(t, family, config.KindHTTPParallel, o.Retest, err)
+	}
+	ips := p.ips
+	switch {
+	case o.PinIP.IsValid():
+		ips = []netip.Addr{o.PinIP}
+	case o.ExcludeIP.IsValid():
+		var rest []netip.Addr
+		for _, ip := range ips {
+			if ip != o.ExcludeIP {
+				rest = append(rest, ip)
+			}
+		}
+		if len(rest) == 0 {
+			return nil // the CDN has no other edge to compare against
+		}
+		ips = rest
+	}
+	flows := t.Flows
+	if o.Flows > 0 {
+		flows = o.Flows
+	}
+	b := &Batch{ID: e.NewBatchID(), Target: t, Family: family, Start: time.Now(),
+		Series: map[*record.Conn][]tcpinfo.Sample{}, Obs: p.obs}
+	results := make([]*FlowResult, flows)
+	run := func(i int) {
+		results[i] = e.RunFlow(ctx, FlowSpec{
+			Probe: config.KindHTTPParallel, Batch: b.ID, Target: t, Family: family, URL: p.url, Header: p.hdr,
+			IP: ips[i%len(ips)], Dial: DialOpts{SourceIP: o.SourceIP, LocalPort: o.LocalPort},
+			Timeout: t.Timeout.D(), Range: int64(t.Range), Retest: o.Retest, TSOverlay: b.Start,
+		})
+	}
+	if o.LocalPort != 0 {
+		for i := range flows { // one port, so one connection at a time
+			if i > 0 {
+				time.Sleep(time.Second) // let the previous connection's state clear
+			}
+			run(i)
+		}
+	} else {
+		var wg sync.WaitGroup
+		for i := range flows {
+			wg.Go(func() { run(i) })
+		}
+		wg.Wait()
+	}
+	return e.finish(ctx, b, results)
+}
+
+// RunLong holds one rate-capped connection open for the target's duration,
+// to catch episodes that begin mid-transfer.
+func (e *Env) RunLong(ctx context.Context, t *config.Target, family string) *Batch {
+	p, err := e.prepare(ctx, t, family)
+	if err != nil {
+		return e.failedBatch(t, family, config.KindHTTPLong, "", err)
+	}
+	b := &Batch{ID: e.NewBatchID(), Target: t, Family: family, Start: time.Now(),
+		Series: map[*record.Conn][]tcpinfo.Sample{}, Obs: p.obs}
+	r := e.RunFlow(ctx, FlowSpec{Probe: config.KindHTTPLong, Batch: b.ID, Target: t, Family: family, URL: p.url,
+		Header: p.hdr, IP: p.ips[0], Timeout: t.Duration.D(), HoldFor: true, RateMbps: t.RateMbps})
+	return e.finish(ctx, b, []*FlowResult{r})
+}
+
+// RunUpload POSTs the target's size to an upload sink and records
+// sender-side statistics for the upstream direction.
+func (e *Env) RunUpload(ctx context.Context, t *config.Target, family string) *Batch {
+	p, err := e.prepare(ctx, t, family)
+	if err != nil {
+		return e.failedBatch(t, family, config.KindUpload, "", err)
+	}
+	b := &Batch{ID: e.NewBatchID(), Target: t, Family: family, Start: time.Now(),
+		Series: map[*record.Conn][]tcpinfo.Sample{}, Obs: p.obs}
+	r := e.RunFlow(ctx, FlowSpec{Probe: config.KindUpload, Batch: b.ID, Target: t, Family: family, URL: p.url,
+		Header: p.hdr, IP: p.ips[0], Timeout: t.Timeout.D(), Upload: int64(t.Size)})
+	return e.finish(ctx, b, []*FlowResult{r})
+}
+
+// ErrUnsuitable means the target answered but cannot serve as a probe object.
+type ErrUnsuitable struct{ Msg string }
+
+func (e *ErrUnsuitable) Error() string { return e.Msg }
+
+// ErrNoFamily means the host has no route or the name no address for an IP
+// family; that family is skipped rather than reported as a fault.
+type ErrNoFamily struct{ Err error }
+
+func (e *ErrNoFamily) Error() string { return e.Err.Error() }
+
+func noFamily(err error) bool {
+	s := err.Error()
+	for _, m := range []string{"no such host", "network is unreachable", "no route to host",
+		"no suitable address", "cannot assign requested address", "is not an ipv"} {
+		if strings.Contains(s, m) {
+			return true
+		}
+	}
+	return false
+}
+
+// Validate checks one target over one family at start-up: it must resolve,
+// and download targets must serve a 1 MiB Range request.
+func (e *Env) Validate(ctx context.Context, t *config.Target, family string) error {
+	wrap := func(err error) error {
+		if noFamily(err) {
+			return &ErrNoFamily{err}
+		}
+		return err
+	}
+	switch t.Kind {
+	case config.KindNDT7:
+		return nil
+	case config.KindICMP, config.KindTCPConnect:
+		host := t.Addr
+		if h, _, err := net.SplitHostPort(t.Addr); err == nil {
+			host = h
+		}
+		ips, err := e.DNS.Lookup(ctx, host, family)
+		if err == nil && len(ips) == 0 {
+			err = fmt.Errorf("no such host %s (%s)", host, family)
+		}
+		if err != nil {
+			return wrap(err)
+		}
+		if t.Kind == config.KindTCPConnect {
+			c, err := (&net.Dialer{Timeout: 5 * time.Second}).DialContext(ctx, network(family),
+				netip.AddrPortFrom(ips[0], portOf(t.Addr)).String())
+			if err != nil {
+				return wrap(err)
+			}
+			c.Close()
+		}
+		return nil
+	}
+	final, hdr, err := e.resolveURL(ctx, t, family)
+	if err != nil {
+		return wrap(err)
+	}
+	if t.Kind == config.KindUpload {
+		return nil
+	}
+	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, final, nil)
+	req.Header = hdr
+	req.Header.Set("User-Agent", e.UserAgent())
+	req.Header.Set("Range", "bytes=0-1048575")
+	resp, err := e.plainClient(family).Do(req)
+	if err != nil {
+		return wrap(err)
+	}
+	defer resp.Body.Close()
+	n, _ := io.Copy(io.Discard, io.LimitReader(resp.Body, 2<<20))
+	e.Budget.Add(n)
+	// A server that ignores Range is still usable when the URL itself bounds
+	// the object to about the configured size (speed.cloudflare.com/__down).
+	bounded := resp.StatusCode == http.StatusOK && resp.ContentLength >= 1<<20 &&
+		resp.ContentLength <= int64(t.Range)*3/2 && t.Kind == config.KindHTTPParallel
+	if resp.StatusCode != http.StatusPartialContent && !bounded {
+		return &ErrUnsuitable{fmt.Sprintf("no Range support: HTTP %d for a Range request", resp.StatusCode)}
+	}
+	if n != 1<<20 {
+		return &ErrUnsuitable{fmt.Sprintf("object too small: got %d bytes of a 1 MiB range", n)}
+	}
+	return nil
+}
+
+func portOf(hostport string) uint16 {
+	_, p, _ := net.SplitHostPort(hostport)
+	n, _ := net.LookupPort("tcp", p)
+	return uint16(n)
+}
