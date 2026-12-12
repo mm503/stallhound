@@ -65,6 +65,14 @@ Under `data_dir` (default `/var/lib/stallhound`):
 Prometheus metrics are on `:9799/metrics`; import
 [deploy/grafana-dashboard.json](deploy/grafana-dashboard.json) into Grafana.
 
+## Documentation
+
+- [Operations](docs/operations.md): install, commands, evidence bundles, troubleshooting
+- [Configuration](docs/configuration.md): every setting and its default
+- [Diagnosis](docs/diagnosis.md): classes, episodes, the rule table
+- [Architecture](docs/architecture.md) and [Development](docs/development.md)
+- [AGENTS.md](AGENTS.md): guide for AI coding agents (`CLAUDE.md` imports it)
+
 ## Layout
 
 | Package | Role |
