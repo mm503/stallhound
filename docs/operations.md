@@ -141,7 +141,9 @@ both IP families uses about 30.7 GiB a day by itself (8 connections × 20 MiB
 lengthen `every`, or raise the budget, or probes will stop partway through
 the day.
 
-A target that answers 429 or 403 is paused for an hour.
+A target that answers 429 or 403 is paused for an hour. A batch it refused
+is still recorded but does not count toward diagnosis or trigger a capture:
+it says nothing about the network path.
 
 ## Metrics and dashboard
 
@@ -193,7 +195,8 @@ the fault reproduces without your router in the path.
 | `target failed validation ... no Range support` | The object ignores Range requests and is not bounded to about `range` bytes by its URL. Pick another object. |
 | `skipping family: no address or route` | The host has no IPv6 (or IPv4) route, or the name has no address in that family. That family is skipped, not reported as a fault. |
 | `skipping probe ... reason="daily budget reached"` | See [Traffic budget](#traffic-budget). |
-| `target asked us to back off; pausing it for 1h` | The target returned 429 or 403. |
+| `target asked us to back off; pausing it for 1h` | The target returned 429 or 403. Some servers refuse parallel connections; lower its `flows` or drop it. |
+| `target could not be validated; probing it anyway` | A network error during the start-up check, such as a transfer that stalled while reading the first MiB. That may be the fault itself, so the target is kept. |
 | `optics plugin ... no optics reading found` | The gateway page does not match `rx_pattern`. Adjust the pattern. |
 | A re-test notes "repeats could not connect from the reused port" | The fixed-source-port test reuses one port to one server; a NAT or TIME_WAIT table refused the reuse. The result is inconclusive, not a fault. |
 

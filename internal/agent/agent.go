@@ -299,6 +299,13 @@ func (a *Agent) handleBatch(ctx context.Context, b *probe.Batch, trigger bool) {
 	a.log.Info("batch", "target", b.Target.Name, "family", b.Family, "id", b.ID, "conns", len(b.Conns),
 		"median_mbps", fmt.Sprintf("%.1f", b.Stats.MedianMbps), "bad_share", fmt.Sprintf("%.2f", b.Stats.BadShare),
 		"classes", b.Stats.Shares)
+	if b.Refused != 0 {
+		// The target refused us (rate limit or block): the batch is
+		// recorded, but it is not evidence about the path, so it neither
+		// feeds the engine nor triggers a capture.
+		a.log.Info("batch refused by target; not used for diagnosis", "target", b.Target.Name, "id", b.ID, "status", b.Refused)
+		trigger = false
+	}
 	var trs []diagnose.Transition
 	if trigger {
 		trs = a.engine.AddBatch(b.Conns)

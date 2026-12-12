@@ -3,6 +3,7 @@ package probe
 import (
 	"bytes"
 	"context"
+	"errors"
 	"io"
 	"log/slog"
 	"net"
@@ -146,9 +147,15 @@ func TestFailureKinds(t *testing.T) {
 			t.Errorf("hung server: class %s, kind %s; want failed with no first byte on an established connection", c.Class, c.ErrKind)
 		}
 	}
+	if b.Refused != 0 {
+		t.Errorf("hung server: batch marked refused (%d)", b.Refused)
+	}
 	b = e.RunParallel(ctx, e.Cfg.Target("limited"), "ipv4", BatchOpts{})
 	if b.Conns[0].Class != record.ClassFailed {
 		t.Errorf("429: class %s", b.Conns[0].Class)
+	}
+	if b.Refused != http.StatusTooManyRequests {
+		t.Errorf("429: batch Refused = %d, want 429 so it is kept out of diagnosis", b.Refused)
 	}
 	if ok, why := e.Budget.HeavyAllowed("limited"); ok {
 		t.Error("a 429 must back the target off for an hour")
@@ -160,6 +167,70 @@ func TestFailureKinds(t *testing.T) {
 	}
 	if c := e.RunConnect(ctx, e.Cfg.Target("alive"), "ipv4"); c.Class != record.ClassOK || c.ConnectMs == nil {
 		t.Errorf("connect to a live port: %+v", c)
+	}
+}
+
+func TestValidateDownload(t *testing.T) {
+	big := bytes.Repeat([]byte{0x5a}, 20<<20)
+	// Ignores Range and sends the whole object, which its URL bounds to
+	// 20 MiB, as speed.cloudflare.com/__down does.
+	bounded := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Length", "20971520")
+		w.Write(big)
+	}))
+	defer bounded.Close()
+	// Honours Range but holds the transfer after 300 KB.
+	stalls := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Range", "bytes 0-1048575/52428800")
+		w.Header().Set("Content-Length", "1048576")
+		w.WriteHeader(http.StatusPartialContent)
+		if r.Header.Get("Range") == "bytes=0-0" {
+			return
+		}
+		w.Write(big[:300_000])
+		w.(http.Flusher).Flush()
+		<-r.Context().Done()
+	}))
+	defer stalls.Close()
+	// A genuinely small object.
+	small := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.ServeContent(w, r, "small", time.Time{}, bytes.NewReader(big[:577_152]))
+	}))
+	defer small.Close()
+
+	e := testEnv(t, strings.Join([]string{
+		"  - {name: bounded, kind: http_parallel, url: \"" + bounded.URL + "\", range: 20MiB, families: [ipv4]}",
+		"  - {name: stalls, kind: http_parallel, url: \"" + stalls.URL + "\", families: [ipv4]}",
+		"  - {name: small, kind: http_parallel, url: \"" + small.URL + "\", families: [ipv4]}",
+	}, "\n")+"\n")
+	if err := e.Validate(context.Background(), e.Cfg.Target("bounded"), "ipv4"); err != nil {
+		t.Errorf("bounded object: %v", err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	var un *ErrUnsuitable
+	err := e.Validate(ctx, e.Cfg.Target("stalls"), "ipv4")
+	if err == nil || errors.As(err, &un) {
+		t.Errorf("stalled transfer: err = %v; want a network error, not an unsuitable object", err)
+	}
+	if err := e.Validate(context.Background(), e.Cfg.Target("small"), "ipv4"); !errors.As(err, &un) {
+		t.Errorf("small object: err = %v; want unsuitable", err)
+	}
+}
+
+func TestValidateUploadConnects(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
+	defer srv.Close()
+	ln, _ := net.Listen("tcp", "127.0.0.1:0")
+	dead := ln.Addr().String()
+	ln.Close()
+	e := testEnv(t, "  - {name: up, kind: upload, url: \""+srv.URL+"\", families: [ipv4]}\n"+
+		"  - {name: down, kind: upload, url: \"http://"+dead+"/\", families: [ipv4]}\n")
+	if err := e.Validate(context.Background(), e.Cfg.Target("up"), "ipv4"); err != nil {
+		t.Errorf("live sink: %v", err)
+	}
+	if err := e.Validate(context.Background(), e.Cfg.Target("down"), "ipv4"); err == nil {
+		t.Error("an upload sink that refuses connections passed validation: the family is never checked")
 	}
 }
 
