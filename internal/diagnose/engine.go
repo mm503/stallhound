@@ -11,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/mm503/stallhound/internal/classify"
 	"github.com/mm503/stallhound/internal/config"
 	"github.com/mm503/stallhound/internal/record"
 )
@@ -246,7 +247,7 @@ func (e *Engine) summarize(conns []*record.Conn) batchSum {
 		}
 		if c.OOORatio != nil {
 			s.oooKnown++
-			if *c.OOORatio > e.th.OOORatio {
+			if classify.HighOOO(c, e.th) {
 				s.highOOO++
 			}
 			if bad {
@@ -265,7 +266,7 @@ func (e *Engine) summarize(conns []*record.Conn) batchSum {
 			c.ErrKind == record.ErrTimeout || c.Class == record.ClassStalled) {
 			s.mtuStall++
 		}
-		if c.Direction == "upload" && c.UploadLoss != nil && *c.UploadLoss > e.th.UploadRetransRatio {
+		if c.Direction == "upload" && classify.UploadLossy(c, e.th) {
 			s.uploadLossy++
 		}
 		if c.ErrKind == record.ErrConnect {

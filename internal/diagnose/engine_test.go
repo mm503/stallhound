@@ -4,6 +4,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/mm503/stallhound/internal/classify"
 	"github.com/mm503/stallhound/internal/config"
 	"github.com/mm503/stallhound/internal/record"
 	"github.com/mm503/stallhound/internal/sim"
@@ -240,4 +241,60 @@ func TestShaperArtefact(t *testing.T) {
 		t.Fatalf("final transition = %+v, want a closed episode", final)
 	}
 	expect(t, final, 5, SegFirewall, High)
+}
+
+// selfLoaded builds a batch and records that its own goodput filled
+// capacityMbps of WAN, as the probe does when the capacity is known.
+func selfLoaded(seq int, at time.Time, target, group, edge string, capacityMbps float64, flows ...sim.Flow) []*record.Conn {
+	conns := sim.Batch(seq, at, target, group, "ipv4", edge, 0, flows...)
+	if capacityMbps > 0 {
+		var agg float64
+		for _, c := range conns {
+			agg += c.GoodputMbps
+		}
+		for _, c := range conns {
+			c.SelfLoad = new(agg / capacityMbps)
+		}
+		classify.Batch(conns, th)
+	}
+	return conns
+}
+
+// Eight flows that together fill a 1.7 Gbps WAN see a few percent out of
+// order: the batch's own congestion at the bottleneck, not a path fault.
+func TestSelfCongestionIsNotLoss(t *testing.T) {
+	full := sim.Flow{Mbps: 200, OOO: 0.03}
+	feed := func(capacityMbps float64, flows ...sim.Flow) []Transition {
+		e := New("pam", th)
+		var trs []Transition
+		at := sim.Start
+		for i := range 6 {
+			at = at.Add(15 * time.Minute)
+			trs = append(trs, e.AddBatch(selfLoaded(2*i, at, "leaseweb-dal", config.ControlGroup, "209.58.159.68", capacityMbps, flows...))...)
+			trs = append(trs, e.AddBatch(selfLoaded(2*i+1, at.Add(20*time.Second), "debian-fastly", "fastly", "151.101.2.132", capacityMbps, flows...))...)
+		}
+		return trs
+	}
+
+	if trs := feed(1700, sim.Flows(8, 8, full)...); len(trs) != 0 {
+		t.Errorf("a batch that fills the WAN opened %d episode transitions; first: %+v", len(trs), trs[0].Episode)
+	}
+	conns := selfLoaded(0, sim.Start, "leaseweb-dal", config.ControlGroup, "209.58.159.68", 1700, sim.Flows(8, 8, full)...)
+	if conns[0].Class != record.ClassOK {
+		t.Errorf("saturating flow: class %s, want ok", conns[0].Class)
+	}
+	// The same loss with the capacity unknown is still reported: absent is
+	// not "saturated".
+	if trs := feed(0, sim.Flows(8, 8, full)...); len(trs) == 0 {
+		t.Error("with no known capacity, 3% out of order on every flow opened no episode")
+	}
+	// The same loss at a fifth of capacity is a fault.
+	if trs := feed(8000, sim.Flows(8, 8, full)...); len(trs) == 0 {
+		t.Error("3% out of order at 20% WAN load opened no episode")
+	}
+	// A stall is not explained by saturation.
+	stuck := append(sim.Flows(7, 7, full), sim.Stuck)
+	if trs := feed(1400, stuck...); len(trs) == 0 {
+		t.Error("a stalled flow in a saturating batch opened no episode")
+	}
 }

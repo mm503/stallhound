@@ -195,8 +195,23 @@ func (e *Env) backOff(t *config.Target, code int) {
 	e.Log.Warn("target asked us to back off; pausing it for 1h", "target", t.Name, "status", code)
 }
 
-func (e *Env) finish(ctx context.Context, b *Batch, results []*FlowResult) *Batch {
+// finish records a batch's connections and classifies them. concurrent says
+// the flows ran at the same time, so their goodputs add up on the link.
+func (e *Env) finish(ctx context.Context, b *Batch, results []*FlowResult, concurrent bool) *Batch {
+	var agg float64
 	for _, r := range results {
+		if concurrent {
+			agg += r.Rec.GoodputMbps
+		} else {
+			agg = max(agg, r.Rec.GoodputMbps)
+		}
+	}
+	var self *float64
+	if e.WANCapacityMbps > 0 {
+		self = new(agg / e.WANCapacityMbps)
+	}
+	for _, r := range results {
+		r.Rec.SelfLoad = self
 		if ip, err := netip.ParseAddrPort(r.Rec.Remote); err == nil {
 			r.Rec.ASN = e.ASN.Lookup(ctx, ip.Addr().Unmap())
 		}
@@ -265,7 +280,7 @@ func (e *Env) RunParallel(ctx context.Context, t *config.Target, family string, 
 		}
 		wg.Wait()
 	}
-	return e.finish(ctx, b, results)
+	return e.finish(ctx, b, results, o.LocalPort == 0)
 }
 
 // RunLong holds one rate-capped connection open for the target's duration,
@@ -279,7 +294,7 @@ func (e *Env) RunLong(ctx context.Context, t *config.Target, family string) *Bat
 		Series: map[*record.Conn][]tcpinfo.Sample{}, Obs: p.obs}
 	r := e.RunFlow(ctx, FlowSpec{Probe: config.KindHTTPLong, Batch: b.ID, Target: t, Family: family, URL: p.url,
 		Header: p.hdr, IP: p.ips[0], Timeout: t.Duration.D(), HoldFor: true, RateMbps: t.RateMbps})
-	return e.finish(ctx, b, []*FlowResult{r})
+	return e.finish(ctx, b, []*FlowResult{r}, true)
 }
 
 // RunUpload POSTs the target's size to an upload sink and records
@@ -293,7 +308,7 @@ func (e *Env) RunUpload(ctx context.Context, t *config.Target, family string) *B
 		Series: map[*record.Conn][]tcpinfo.Sample{}, Obs: p.obs}
 	r := e.RunFlow(ctx, FlowSpec{Probe: config.KindUpload, Batch: b.ID, Target: t, Family: family, URL: p.url,
 		Header: p.hdr, IP: p.ips[0], Timeout: t.Timeout.D(), Upload: int64(t.Size)})
-	return e.finish(ctx, b, []*FlowResult{r})
+	return e.finish(ctx, b, []*FlowResult{r}, true)
 }
 
 // ErrUnsuitable means the target answered but cannot serve as a probe object.

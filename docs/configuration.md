@@ -58,13 +58,19 @@ syntax (`100ms`, `15m`, `2h`) plus `d` for days; a bare number is seconds.
 | Key | Default | Meaning |
 | --- | --- | --- |
 | `interface` | the default-route interface | Interface whose counters are read |
-| `wan_capacity_mbps` | that interface's link speed | Capacity used for the WAN load ratio |
+| `wan_capacity_mbps` | that interface's link speed | Capacity used for the WAN load ratio and for a batch's self-load |
 | `every` | `60s` | Sampling interval |
 
 The WAN load ratio comes from this host's own interface counters. It is a
 fair proxy when the host is the main traffic source and a weak one otherwise;
 set `wan_capacity_mbps` to the real bottleneck (for example 2500 for a
 2.5GbE WAN port).
+
+Set it even when this host is not the main traffic source. A batch whose
+flows together fill this capacity has its own congestion loss discounted
+(see [Diagnosis](diagnosis.md#a-batch-that-fills-the-wan-by-itself)). With the
+link-speed default, that only works when the host's link is the bottleneck,
+and the agent logs a warning at start-up.
 
 ## `dns` and `retention`
 

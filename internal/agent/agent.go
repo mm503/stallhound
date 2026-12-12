@@ -71,6 +71,16 @@ func New(cfg *config.Config, version string, log *slog.Logger) (*Agent, error) {
 		return a.wanLoad
 	}
 	a.ctxRead = probe.NewContextReader(cfg)
+	a.env.WANCapacityMbps = a.ctxRead.CapacityMbps()
+	switch {
+	case cfg.Context.WANCapacityMbps > 0:
+		log.Info("WAN capacity for load ratios", "mbps", a.env.WANCapacityMbps, "source", "context.wan_capacity_mbps")
+	case a.env.WANCapacityMbps > 0:
+		log.Warn("WAN capacity taken from the interface's link speed; set context.wan_capacity_mbps to your real bottleneck, or a batch that fills the WAN is not recognised and its own congestion reads as loss",
+			"mbps", a.env.WANCapacityMbps, "interface", a.ctxRead.Iface)
+	default:
+		log.Warn("WAN capacity unknown; set context.wan_capacity_mbps, or a batch that fills the WAN is not recognised and its own congestion reads as loss")
+	}
 	if o := cfg.Plugins.Optics; o != nil {
 		if a.optics, err = plugins.NewOptics(o); err != nil {
 			return nil, err

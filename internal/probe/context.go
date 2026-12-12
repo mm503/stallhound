@@ -54,6 +54,10 @@ func NewContextReader(cfg *config.Config) *ContextReader {
 	return c
 }
 
+// CapacityMbps is the WAN capacity load ratios are computed against: the
+// configured wan_capacity_mbps, else the interface's link speed, else 0.
+func (c *ContextReader) CapacityMbps() float64 { return c.capMbps }
+
 func readUint(path string) (uint64, bool) {
 	b, err := os.ReadFile(path)
 	if err != nil {

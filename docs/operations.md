@@ -193,6 +193,7 @@ the fault reproduces without your router in the path.
 | `icmp probe failed (needs CAP_NET_RAW)` | Same capability. The agent retries each minute. |
 | `refusing target: its schedule would trip rate limits` | The target's rate breaks a limit in [Configuration](configuration.md#rate-limits). Slow it down. |
 | `target failed validation ... no Range support` | The object ignores Range requests and is not bounded to about `range` bytes by its URL. Pick another object. |
+| `WAN capacity taken from the interface's link speed` or `WAN capacity unknown` | `context.wan_capacity_mbps` is not set. Set it to your line's speed, or a batch that fills the line has its own congestion loss reported as `lossy`. |
 | `skipping family: no address or route` | The host has no IPv6 (or IPv4) route, or the name has no address in that family. That family is skipped, not reported as a fault. |
 | `skipping probe ... reason="daily budget reached"` | See [Traffic budget](#traffic-budget). |
 | `target asked us to back off; pausing it for 1h` | The target returned 429 or 403. Some servers refuse parallel connections; lower its `flows` or drop it. |

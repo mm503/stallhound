@@ -9,6 +9,27 @@ import (
 	"github.com/mm503/stallhound/internal/record"
 )
 
+// SaturatedLoad is the share of WAN capacity above which a batch's own
+// aggregate goodput fills the link. Loss there is the batch's own congestion
+// at the bottleneck, which TCP needs to find its rate, not a path fault.
+const SaturatedLoad = 0.80
+
+// Saturated reports whether c's batch filled the WAN link by itself. It is
+// false when the capacity, and so the self-load, is unknown.
+func Saturated(c *record.Conn) bool { return c.SelfLoad != nil && *c.SelfLoad > SaturatedLoad }
+
+// HighOOO reports an out-of-order ratio over the threshold that the batch's
+// own congestion does not explain.
+func HighOOO(c *record.Conn, th config.Classify) bool {
+	return c.OOORatio != nil && *c.OOORatio > th.OOORatio && !Saturated(c)
+}
+
+// UploadLossy reports an upload loss ratio over the threshold that the
+// batch's own congestion does not explain.
+func UploadLossy(c *record.Conn, th config.Classify) bool {
+	return c.UploadLoss != nil && *c.UploadLoss > th.UploadRetransRatio && !Saturated(c)
+}
+
 // Class applies the connection-class rules; the first match wins.
 func Class(c *record.Conn, batchMedian float64, th config.Classify) string {
 	switch c.ErrKind {
@@ -23,10 +44,7 @@ func Class(c *record.Conn, batchMedian float64, th config.Classify) string {
 	if batchMedian > 0 && c.GoodputMbps < th.CrawlFraction*batchMedian {
 		return record.ClassCrawl
 	}
-	if c.OOORatio != nil && *c.OOORatio > th.OOORatio {
-		return record.ClassLossy
-	}
-	if c.UploadLoss != nil && *c.UploadLoss > th.UploadRetransRatio {
+	if HighOOO(c, th) || UploadLossy(c, th) {
 		return record.ClassLossy
 	}
 	if batchMedian > 0 && c.GoodputMbps < th.SlowFraction*batchMedian {
