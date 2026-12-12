@@ -17,6 +17,14 @@ The agent runs on Linux only: it needs `TCP_INFO` and `AF_PACKET`. It builds
 on macOS for development, where kernel fields are reported absent and the
 capture ring is off.
 
+## Releases
+
+Releases are cut by [release-please](https://github.com/googleapis/release-please).
+Write commit subjects as [conventional commits](https://www.conventionalcommits.org)
+(`feat:`, `fix:`, ...); the release workflow keeps a release pull request open
+on `main`, and merging it tags the version and attaches static Linux binaries
+for amd64 and arm64 with their checksums.
+
 ## Run
 
 ```bash
