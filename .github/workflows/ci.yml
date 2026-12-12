@@ -1,0 +1,45 @@
+name: ci
+
+# Checks every pull request and every push to main. On the Linux runner the
+# Linux-only code (TCP_INFO sampler, packet capture) is compiled and tested
+# natively; the darwin vet keeps the stubs that macOS development relies on
+# building.
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0 # git describe for the version in make linux
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - name: gofmt
+        run: |
+          out=$(gofmt -l .)
+          if [ -n "$out" ]; then
+            echo "Files not formatted with gofmt:"
+            echo "$out"
+            exit 1
+          fi
+      - name: vet (linux and darwin)
+        run: |
+          make vet
+          GOOS=darwin go vet ./...
+      - name: test
+        run: make test
+      - name: static linux binaries
+        run: make linux
