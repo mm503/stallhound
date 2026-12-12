@@ -27,7 +27,7 @@ capture:
   port_range: 47000-47999
 
 context:
-  # wan_capacity_mbps: 2500   # default: the interface's link speed
+  # wan_capacity_mbps: 2500   # your real bottleneck; default: the link speed
 
 targets:
   # --- Fastly: where the motivating stalls happened -----------------------

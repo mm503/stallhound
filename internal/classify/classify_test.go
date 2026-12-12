@@ -24,6 +24,10 @@ func TestClassRules(t *testing.T) {
 		{"lossy upload", record.Conn{GoodputMbps: 740, UploadLoss: new(0.02)}, record.ClassLossy},
 		{"slow", record.Conn{GoodputMbps: 300, OOORatio: new(0.001)}, record.ClassSlow},
 		{"ok", record.Conn{GoodputMbps: 700, LongestStallMs: 400, OOORatio: new(0.001)}, record.ClassOK},
+		{"lossy while filling the WAN", record.Conn{GoodputMbps: 740, OOORatio: new(0.03), SelfLoad: new(0.95)}, record.ClassOK},
+		{"upload loss while filling the WAN", record.Conn{GoodputMbps: 740, UploadLoss: new(0.02), SelfLoad: new(0.95)}, record.ClassOK},
+		{"lossy at half load", record.Conn{GoodputMbps: 740, OOORatio: new(0.03), SelfLoad: new(0.5)}, record.ClassLossy},
+		{"stalled while filling the WAN", record.Conn{GoodputMbps: 0.2, LongestStallMs: 5000, OOORatio: new(0.03), SelfLoad: new(0.95)}, record.ClassStalled},
 	}
 	for _, tc := range cases {
 		if got := Class(&tc.c, 742, th); got != tc.want {

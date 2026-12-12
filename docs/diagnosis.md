@@ -33,13 +33,36 @@ median of the connection's own batch.
 | `reset` | Reset or aborted mid-transfer |
 | `stalled` | Longest stall of 2 s or more |
 | `crawl` | Goodput under 10% of the batch median |
-| `lossy` | Out-of-order ratio over 2%, or upload loss ratio over 1%, at any speed |
+| `lossy` | Out-of-order ratio over 2%, or upload loss ratio over 1%, at any speed, unless the batch filled the WAN itself (below) |
 | `slow` | Goodput under 50% of the batch median |
 | `ok` | None of the above |
 
 A transfer still incomplete at its deadline is not `failed`; it is classified
 by what it did, usually `stalled` or `crawl`. `stalled`, `crawl`, `lossy` and
 `failed` are the *bad* classes.
+
+### A batch that fills the WAN by itself
+
+Eight parallel flows can carry more than the WAN does. TCP then finds its
+rate by losing packets at the bottleneck, so every flow shows a few percent
+out of order. That is the batch's own congestion, not a path fault.
+
+Each batch records its *self-load*: the summed goodput of its concurrent
+flows (the single flow's goodput for `http_long` and `upload`) as a share of
+the WAN capacity from [`context.wan_capacity_mbps`](configuration.md#context).
+When the self-load is over 80%, the out-of-order and upload-loss rules do not
+make a connection `lossy`, and those connections do not count as high
+out-of-order or lossy uploads in patterns 2, 5 and 10. Stalls, crawls, resets
+and failures still count: the batch's own congestion does not explain them.
+
+The self-load is absent when the capacity is unknown, and then nothing
+changes. It is only as good as the capacity: with the default, the
+interface's link speed, a 10 GbE host behind a 1 Gbps line never looks
+saturated. The single capacity also applies to uploads, so on an asymmetric
+line an upload rarely counts as saturating.
+
+This is separate from the WAN load ratio below, which is read from the
+interface before the batch starts and measures other traffic on the line.
 
 ## Episodes
 

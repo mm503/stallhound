@@ -36,6 +36,9 @@ type Env struct {
 	ASN     *ASNResolver
 	// WANLoad returns the latest WAN load ratio, or nil when unknown.
 	WANLoad func() *float64
+	// WANCapacityMbps is the WAN capacity used for load ratios; 0 when
+	// unknown.
+	WANCapacityMbps float64
 
 	portMu   sync.Mutex
 	nextPort int

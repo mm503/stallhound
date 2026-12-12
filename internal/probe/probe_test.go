@@ -234,6 +234,33 @@ func TestValidateUploadConnects(t *testing.T) {
 	}
 }
 
+func TestSelfLoad(t *testing.T) {
+	blob := bytes.Repeat([]byte{0x3c}, 1<<20)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.ServeContent(w, r, "blob", time.Time{}, bytes.NewReader(blob))
+	}))
+	defer srv.Close()
+	e := testEnv(t, "  - {name: local, kind: http_parallel, url: \""+srv.URL+"\", range: 1MiB, flows: 4, families: [ipv4]}\n")
+	tgt := e.Cfg.Target("local")
+
+	b := e.RunParallel(context.Background(), tgt, "ipv4", BatchOpts{})
+	if c := b.Conns[0]; c.SelfLoad != nil {
+		t.Errorf("capacity unknown, yet self-load = %v", *c.SelfLoad)
+	}
+
+	e.WANCapacityMbps = 1000
+	b = e.RunParallel(context.Background(), tgt, "ipv4", BatchOpts{})
+	var agg float64
+	for _, c := range b.Conns {
+		agg += c.GoodputMbps
+	}
+	for _, c := range b.Conns {
+		if c.SelfLoad == nil || *c.SelfLoad != agg/1000 {
+			t.Fatalf("self-load = %v, want the summed goodput %.1f Mbps over 1000 Mbps", c.SelfLoad, agg)
+		}
+	}
+}
+
 func TestUpload(t *testing.T) {
 	var got atomic.Int64
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

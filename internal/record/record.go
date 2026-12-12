@@ -92,6 +92,9 @@ type Conn struct {
 
 	// WANLoad is the WAN load ratio just before the batch started.
 	WANLoad *float64 `json:"wan_load,omitempty"`
+	// SelfLoad is the batch's own aggregate goodput as a share of WAN
+	// capacity; absent when the capacity is unknown.
+	SelfLoad *float64 `json:"self_load,omitempty"`
 	// Retest names the follow-up test that made this connection; such
 	// connections do not count toward episodes.
 	Retest   string `json:"retest,omitempty"`
