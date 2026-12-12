@@ -2,6 +2,7 @@ package probe
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net"
 	"net/netip"
@@ -36,6 +37,23 @@ func NewResolver(publicAddr string) *Resolver {
 	}
 }
 
+// NoAddressError means a name resolves, but not in the family asked for:
+// github.com, for one, has no IPv6 address.
+type NoAddressError struct {
+	Host, Family string
+	Err          error
+}
+
+func (e *NoAddressError) Error() string {
+	rr, fam, other := "A", "IPv4", "IPv6"
+	if e.Family == "ipv6" {
+		rr, fam, other = "AAAA", "IPv6", "IPv4"
+	}
+	return fmt.Sprintf("%s has no %s address (no %s record; it does resolve over %s)", e.Host, fam, rr, other)
+}
+
+func (e *NoAddressError) Unwrap() error { return e.Err }
+
 func ipNetwork(family string) string {
 	if family == "ipv6" {
 		return "ip6"
@@ -53,6 +71,18 @@ func lookup(ctx context.Context, r *net.Resolver, host, family string) ([]netip.
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	addrs, err := r.LookupNetIP(ctx, ipNetwork(family), host)
+	var de *net.DNSError
+	if errors.As(err, &de) && de.IsNotFound {
+		// Go reports a name with no record of this family as "no such
+		// host", which reads like a broken resolver. Say which it is.
+		other := "ipv6"
+		if family == "ipv6" {
+			other = "ipv4"
+		}
+		if alt, aerr := r.LookupNetIP(ctx, ipNetwork(other), host); aerr == nil && len(alt) > 0 {
+			return nil, &NoAddressError{Host: host, Family: family, Err: err}
+		}
+	}
 	for i := range addrs {
 		addrs[i] = addrs[i].Unmap()
 	}

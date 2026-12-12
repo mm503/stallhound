@@ -3,6 +3,7 @@ package probe
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -323,6 +324,10 @@ type ErrNoFamily struct{ Err error }
 func (e *ErrNoFamily) Error() string { return e.Err.Error() }
 
 func noFamily(err error) bool {
+	var na *NoAddressError
+	if errors.As(err, &na) {
+		return true
+	}
 	s := err.Error()
 	for _, m := range []string{"no such host", "network is unreachable", "no route to host",
 		"no suitable address", "cannot assign requested address", "is not an ipv"} {

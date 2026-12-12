@@ -6,6 +6,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -121,7 +122,13 @@ type Config struct {
 	Peers []string `yaml:"peers"`
 	// ASNLookup is "cymru" (DNS lookups of edge IPs at Team Cymru) or "off".
 	ASNLookup string `yaml:"asn_lookup"`
+	// IPv6 false drops IPv6 from every target and keeps M-Lab tests on
+	// IPv4. Default true.
+	IPv6 *bool `yaml:"ipv6"`
 }
+
+// IPv6Enabled reports whether IPv6 probes may run.
+func (c *Config) IPv6Enabled() bool { return c.IPv6 == nil || *c.IPv6 }
 
 type Budget struct {
 	DailyBytes Size   `yaml:"daily_bytes"`
@@ -244,6 +251,9 @@ func (c *Config) applyDefaults() {
 	def(&c.Listen, ":9799")
 	def(&c.DataDir, "/var/lib/stallhound")
 	def(&c.ASNLookup, "cymru")
+	if c.IPv6 == nil {
+		c.IPv6 = new(true)
+	}
 	defN(&c.Budget.DailyBytes, 30*GiB)
 	defN(&c.Sampling.TCPInfoInterval, Duration(100*time.Millisecond))
 	defN(&c.Classify.CrawlFraction, 0.10)
@@ -397,6 +407,12 @@ func (c *Config) validate() error {
 		for _, f := range t.Families {
 			if f != "ipv4" && f != "ipv6" {
 				return fmt.Errorf("target %s: unknown family %q", t.Name, f)
+			}
+		}
+		if !c.IPv6Enabled() && t.Kind != KindNDT7 { // ndt7 picks its own family
+			t.Families = slices.DeleteFunc(t.Families, func(f string) bool { return f == "ipv6" })
+			if len(t.Families) == 0 {
+				return fmt.Errorf("target %s: families lists only ipv6, but ipv6 is off", t.Name)
 			}
 		}
 		if t.Auth != "" && t.Auth != "ghcr_anonymous" {

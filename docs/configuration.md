@@ -14,6 +14,7 @@ syntax (`100ms`, `15m`, `2h`) plus `d` for days; a bare number is seconds.
 | `host_label` | the hostname | Name of this probe host in records and reports |
 | `listen` | `:9799` | Address for metrics and the HTTP endpoints |
 | `data_dir` | `/var/lib/stallhound` | Where records, evidence and state are written |
+| `ipv6` | `true` | `false` drops IPv6 from every target's `families` and keeps the M-Lab test connections on IPv4. A target whose `families` lists only `ipv6` is then rejected. With `true`, a family the host has no route for is still skipped at start-up |
 | `asn_lookup` | `cymru` | `cymru` looks up each edge IP's ASN through Team Cymru's DNS service (only edge IPs are sent); `off` disables it |
 | `peers` | none | Base URLs of other stallhound hosts on the LAN, e.g. `http://n100.lan:9799` |
 
@@ -93,7 +94,7 @@ Configure at least one control target and, ideally, two.
 | `name` | all | required | Unique name |
 | `kind` | all | required | One of the kinds below |
 | `group` | all | `ungrouped` (`service` for `tcp_connect`, `mlab` for `ndt7`) | CDN or network group |
-| `families` | all but `ndt7` | `[ipv4, ipv6]` | IP families to probe, as separate batches |
+| `families` | all but `ndt7` | `[ipv4, ipv6]`, or `[ipv4]` with `ipv6: false` | IP families to probe, as separate batches |
 | `every` | all but `icmp` | per kind | Interval between runs |
 | `jitter` | transfer probes | per kind | Random extra delay added to each interval |
 | `url` | `http_parallel`, `http_long`, `upload` | required | `http://` or `https://` |
