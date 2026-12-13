@@ -72,6 +72,9 @@ func New(cfg *config.Config, version string, log *slog.Logger) (*Agent, error) {
 	}
 	a.ctxRead = probe.NewContextReader(cfg)
 	a.env.WANCapacityMbps = a.ctxRead.CapacityMbps()
+	if !cfg.IPv6Enabled() {
+		log.Info("IPv6 probing off (ipv6: false); every target runs over IPv4 only")
+	}
 	switch {
 	case cfg.Context.WANCapacityMbps > 0:
 		log.Info("WAN capacity for load ratios", "mbps", a.env.WANCapacityMbps, "source", "context.wan_capacity_mbps")

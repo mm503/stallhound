@@ -194,7 +194,7 @@ the fault reproduces without your router in the path.
 | `refusing target: its schedule would trip rate limits` | The target's rate breaks a limit in [Configuration](configuration.md#rate-limits). Slow it down. |
 | `target failed validation ... no Range support` | The object ignores Range requests and is not bounded to about `range` bytes by its URL. Pick another object. |
 | `WAN capacity taken from the interface's link speed` or `WAN capacity unknown` | `context.wan_capacity_mbps` is not set. Set it to your line's speed, or a batch that fills the line has its own congestion loss reported as `lossy`. |
-| `skipping family: no address or route` | The host has no IPv6 (or IPv4) route, or the name has no address in that family. That family is skipped, not reported as a fault. |
+| `skipping family: no address or route` | The host has no IPv6 (or IPv4) route, or the name has no address in that family (`github.com has no IPv6 address (no AAAA record ...)`: GitHub does not serve IPv6). That family is skipped, not reported as a fault. Set `ipv6: false` to stop trying IPv6 at all. |
 | `skipping probe ... reason="daily budget reached"` | See [Traffic budget](#traffic-budget). |
 | `target asked us to back off; pausing it for 1h` | The target returned 429 or 403. Some servers refuse parallel connections; lower its `flows` or drop it. |
 | `target could not be validated; probing it anyway` | A network error during the start-up check, such as a transfer that stalled while reading the first MiB. That may be the fault itself, so the target is kept. |

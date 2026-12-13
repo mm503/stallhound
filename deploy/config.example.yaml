@@ -4,6 +4,7 @@
 host_label: pam
 listen: ":9799"
 data_dir: /var/lib/stallhound
+# ipv6: false                 # probe over IPv4 only (default: both, where routed)
 
 budget:
   daily_bytes: 30GiB          # probes pause when reached

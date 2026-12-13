@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net"
@@ -258,6 +259,17 @@ func TestSelfLoad(t *testing.T) {
 		if c.SelfLoad == nil || *c.SelfLoad != agg/1000 {
 			t.Fatalf("self-load = %v, want the summed goodput %.1f Mbps over 1000 Mbps", c.SelfLoad, agg)
 		}
+	}
+}
+
+func TestNoAddressError(t *testing.T) {
+	err := fmt.Errorf("resolving: %w", &NoAddressError{Host: "github.com", Family: "ipv6",
+		Err: &net.DNSError{Err: "no such host", Name: "github.com", IsNotFound: true}})
+	if want := "github.com has no IPv6 address (no AAAA record; it does resolve over IPv4)"; !strings.Contains(err.Error(), want) {
+		t.Errorf("message = %q", err)
+	}
+	if !noFamily(err) {
+		t.Error("a name with no address in the family must skip the family, not fail the target")
 	}
 }
 

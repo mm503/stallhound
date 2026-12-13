@@ -2,6 +2,7 @@ package probe
 
 import (
 	"context"
+	"net"
 	"time"
 
 	ndt7 "github.com/m-lab/ndt7-client-go"
@@ -20,11 +21,21 @@ func (e *Env) RunNDT7(ctx context.Context, t *config.Target) ([]*record.Conn, *r
 	now := time.Now()
 	batch := e.NewBatchID()
 	client := ndt7.NewClient("stallhound", e.Version)
+	family := "any"
+	if !e.Cfg.IPv6Enabled() {
+		// The test connections themselves; the server lookup may still
+		// use IPv6 where the host has it.
+		family = "ipv4"
+		d := &net.Dialer{}
+		client.Dialer.NetDialContext = func(ctx context.Context, _, addr string) (net.Conn, error) {
+			return d.DialContext(ctx, "tcp4", addr)
+		}
+	}
 	nd := &record.NDT{}
 
 	run := func(dir string, start func(context.Context) (<-chan spec.Measurement, error)) *record.Conn {
 		rec := &record.Conn{TS: now, Host: e.Cfg.HostLabel, Probe: config.KindNDT7, Batch: batch, Target: t.Name,
-			Group: t.Group, Family: "any", Direction: dir, Class: record.ClassOK, WANLoad: e.WANLoad()}
+			Group: t.Group, Family: family, Direction: dir, Class: record.ClassOK, WANLoad: e.WANLoad()}
 		t0 := time.Now()
 		ch, err := start(ctx)
 		if err != nil {

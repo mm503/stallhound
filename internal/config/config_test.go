@@ -33,6 +33,38 @@ func TestExampleConfig(t *testing.T) {
 	}
 }
 
+func TestIPv6Switch(t *testing.T) {
+	const targets = `
+targets:
+  - {name: both, kind: http_parallel, url: "https://example.com/f"}
+  - {name: v4, kind: icmp, addr: 1.1.1.1, families: [ipv4]}
+  - {name: mlab, kind: ndt7}
+`
+	c, err := Parse([]byte(targets))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !c.IPv6Enabled() || strings.Join(c.Target("both").Families, ",") != "ipv4,ipv6" {
+		t.Errorf("default: ipv6 %v, families %v", c.IPv6Enabled(), c.Target("both").Families)
+	}
+	c, err = Parse([]byte("ipv6: false" + targets))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tg := range c.Targets {
+		if tg.Kind != KindNDT7 && strings.Join(tg.Families, ",") != "ipv4" {
+			t.Errorf("ipv6 off: %s families = %v, want [ipv4]", tg.Name, tg.Families)
+		}
+	}
+	if c.IPv6Enabled() {
+		t.Error("ipv6: false reads as enabled")
+	}
+	_, err = Parse([]byte("ipv6: false\ntargets:\n  - {name: only6, kind: icmp, addr: 2606:4700::1111, families: [ipv6]}\n"))
+	if err == nil || !strings.Contains(err.Error(), "only6") {
+		t.Errorf("an ipv6-only target with ipv6 off: err = %v", err)
+	}
+}
+
 func TestParseSize(t *testing.T) {
 	for in, want := range map[string]Size{"20MiB": 20 << 20, "30GiB": 30 << 30, "1500": 1500, "1.5 GiB": 3 << 29, "10MB": 10e6} {
 		if got, err := ParseSize(in); err != nil || got != want {
