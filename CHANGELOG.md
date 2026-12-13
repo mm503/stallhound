@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.1.2](https://github.com/mm503/stallhound/compare/v0.1.1...v0.1.2) (2026-12-13)
+
+
+### Features
+
+* add an ipv6 switch and say when a name has no address in a family ([#13](https://github.com/mm503/stallhound/issues/13)) ([aa11741](https://github.com/mm503/stallhound/commit/aa117417d86946fde7a0fdcb2b969e1d57049ea2))
+
 ## [0.1.1](https://github.com/mm503/stallhound/compare/v0.1.0...v0.1.1) (2026-12-12)
 
 
