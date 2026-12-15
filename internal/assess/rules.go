@@ -1,10 +1,9 @@
-package diagnose
+package assess
 
 import (
 	"fmt"
 	"sort"
 	"strings"
-	"time"
 
 	"github.com/mm503/stallhound/internal/config"
 	"github.com/mm503/stallhound/internal/record"
@@ -14,7 +13,6 @@ import (
 const (
 	SegISPOrInterconnect = "ISP network or ISP-to-CDN interconnect"
 	SegAccess            = "ISP gateway, fiber or access network"
-	SegInterconnect      = "ISP-to-CDN interconnect"
 	SegLocalBottleneck   = "Local bottleneck (firewall or the link to the ISP gateway)"
 	SegFirewall          = "Firewall"
 	SegCDN               = "CDN"
@@ -23,8 +21,7 @@ const (
 	SegIPv6              = "Local IPv6 setup or ISP IPv6"
 	SegUpstream          = "ISP upstream or access line"
 	SegGatewayOrFirewall = "ISP gateway or firewall"
-	SegHost              = "This probe host"
-	SegHostLAN           = "This probe host or its LAN segment"
+	SegHostLAN           = "This computer or its LAN segment"
 	SegUnknown           = "Unknown"
 )
 
@@ -69,23 +66,22 @@ func share(bad, total int) float64 {
 
 func pct(v float64) string { return fmt.Sprintf("%.1f%%", 100*v) }
 
-// window returns the batches of the last hour. Batches taken while the WAN
-// was near capacity only count when loaded is true.
-func (e *Engine) window(loaded bool) []*batchSum {
-	cut := e.now.Add(-shortWindow)
+// window returns the batches of the run. Batches taken while the
+// bottleneck queue was full only count when loaded is true.
+func (s *state) window(loaded bool) []*batchSum {
 	var out []*batchSum
-	for i := range e.batches {
-		b := &e.batches[i]
-		if b.t.After(cut) && (loaded || !b.loaded()) {
+	for i := range s.batches {
+		b := &s.batches[i]
+		if loaded || !b.loaded() {
 			out = append(out, b)
 		}
 	}
 	return out
 }
 
-func (e *Engine) groupStats(loaded bool) map[string]*groupStat {
+func (s *state) groupStats(loaded bool) map[string]*groupStat {
 	gs := map[string]*groupStat{}
-	for _, b := range e.window(loaded) {
+	for _, b := range s.window(loaded) {
 		g := gs[b.group]
 		if g == nil {
 			g = &groupStat{}
@@ -119,21 +115,20 @@ func (e *Engine) groupStats(loaded bool) map[string]*groupStat {
 	return gs
 }
 
-func (e *Engine) groupShare(group string) (batches, bad, total int) {
-	if g := e.groupStats(true)[group]; g != nil {
+func (s *state) groupShare(group string) (batches, bad, total int) {
+	if g := s.groupStats(true)[group]; g != nil {
 		return g.batches, g.bad, g.total
 	}
 	return 0, 0, 0
 }
 
-// icmpLoss returns the mean loss at one payload size over the last hour.
-func (e *Engine) icmpLoss(size int) (float64, bool) {
-	cut := e.now.Add(-shortWindow)
+// icmpLoss returns the mean ping loss at one payload size over the run.
+func (s *state) icmpLoss(size int) (float64, bool) {
 	var sum float64
 	n := 0
-	for _, o := range e.icmp {
-		if o.t.After(cut) && o.size == size {
-			sum += o.loss
+	for _, p := range s.pings {
+		if p.Size == size {
+			sum += p.Loss
 			n++
 		}
 	}
@@ -143,27 +138,21 @@ func (e *Engine) icmpLoss(size int) (float64, bool) {
 	return sum / float64(n), true
 }
 
-func (e *Engine) latestCapture(group string, since time.Time) *record.Capture {
-	for i := len(e.captures) - 1; i >= 0; i-- {
-		c := &e.captures[i]
-		if c.t.Before(since) {
-			break
-		}
-		if c.group == group && c.c.LossAt != "" && c.c.LossAt != record.LossUnknown {
-			return &c.c
+func (s *state) latestCapture(group string) *record.Capture {
+	for i := len(s.captures) - 1; i >= 0; i-- {
+		c := &s.captures[i]
+		if c.Group == group && c.LossAt != "" && c.LossAt != record.LossUnknown {
+			return &c.Capture
 		}
 	}
 	return nil
 }
 
-func (e *Engine) latestRetest(group, kind string, since time.Time) *record.Retest {
-	for i := len(e.retests) - 1; i >= 0; i-- {
-		r := &e.retests[i]
-		if r.t.Before(since) {
-			break
-		}
-		if r.r.Group == group && r.r.Kind == kind {
-			return &r.r
+func (s *state) latestRetest(group, kind string) *record.Retest {
+	for i := len(s.retests) - 1; i >= 0; i-- {
+		r := &s.retests[i]
+		if r.Group == group && r.Kind == kind {
+			return r
 		}
 	}
 	return nil
@@ -180,16 +169,12 @@ func raise(conf string, by int) string {
 	return levels[max(0, min(len(levels)-1, i+by))]
 }
 
-// diagnose applies the rule table to the last hour for one group whose
-// episode is open or opening. Rules are tried from the most specific to the
-// most general; the first that matches gives the verdict.
-func (e *Engine) diagnose(group string) Verdict {
-	all := e.window(true)
-	gs := e.groupStats(false) // excludes batches taken under high WAN load
-	since := e.now.Add(-shortWindow)
-	if ep := e.episodes[group]; ep != nil && ep.rec.Start.Before(since) {
-		since = ep.rec.Start
-	}
+// diagnose applies the rule table to the run for one group with a bad
+// batch. Rules are tried from the most specific to the most general; the
+// first that matches gives the verdict.
+func (s *state) diagnose(group string) Verdict {
+	all := s.window(true)
+	gs := s.groupStats(false) // excludes batches taken while the queue was full
 
 	// The suspect group's own batches.
 	var mine, mineBad []*batchSum
@@ -226,9 +211,9 @@ func (e *Engine) diagnose(group string) Verdict {
 			controlsSeen++
 		}
 		switch {
-		case name == group || g.share() > badShareOpen && g.badBatches >= 2:
+		case name == group || g.share() > badShareOpen && g.badBatches >= 1:
 			badGroups = append(badGroups, name)
-		case g.batches >= 2 && g.share() <= cleanShare:
+		case g.batches >= 1 && g.share() <= cleanShare:
 			cleanGroups = append(cleanGroups, name)
 			if name == config.ControlGroup {
 				cleanControls = append(cleanControls, name)
@@ -238,77 +223,25 @@ func (e *Engine) diagnose(group string) Verdict {
 	sort.Strings(badGroups)
 	sort.Strings(cleanGroups)
 	everyGroupBad := len(gs) >= 2 && len(badGroups) == len(gs)
-	_, myBad, myTotal := e.groupShare(group)
+	_, myBad, myTotal := s.groupShare(group)
 	mineShare := fmt.Sprintf("%s of %d connections to %s were stalled, crawling, lossy or failed", pct(share(myBad, myTotal)), myTotal, group)
 
 	// Pattern 11: state flush.
 	flushes := 0
-	var flushAt time.Time
 	for _, b := range mineBad {
-		if b.flush && e.now.Sub(b.t) <= 30*time.Minute {
+		if b.flush {
 			flushes++
-			flushAt = b.t
 		}
 	}
 	if flushes > 0 && flushes == len(mineBad) {
 		ev := "every open connection was reset within one second"
-		if e.eventNear(record.EventFailover, flushAt, 2*time.Minute) {
+		if s.failover {
 			return verdict(11, SegFirewall, High, ev, "a WAN failover or gateway change was recorded at the same time")
 		}
 		return verdict(11, SegFirewall, Medium, ev, "no failover or reload was seen in the context data to confirm it")
 	}
 
-	// Pattern 13: another probe host on the same LAN is clean.
-	var myBadAll, myTotalAll int
-	for _, b := range all {
-		myBadAll += b.bad
-		myTotalAll += b.total
-	}
-	for host, p := range e.peers {
-		if e.now.Sub(p.t) <= 30*time.Minute && p.batches >= 2 && p.badShare <= cleanShare &&
-			share(myBadAll, myTotalAll) > badShareOpen {
-			return verdict(13, SegHost, High,
-				fmt.Sprintf("%s of this host's connections were bad in the last hour", pct(share(myBadAll, myTotalAll))),
-				fmt.Sprintf("probe host %s on the same LAN saw %s over %d batches", host, pct(p.badShare), p.batches))
-		}
-	}
-
-	// Pattern 5: out-of-order packets everywhere that stopped when the
-	// operator disabled the shaper.
-	for i := len(e.events) - 1; i >= 0; i-- {
-		ev := e.events[i]
-		if ev.name != record.EventShaperDisabled {
-			continue
-		}
-		var before, after groupStat
-		groupsBefore, groupsOOO := map[string]bool{}, map[string]bool{}
-		for j := range e.batches {
-			b := &e.batches[j]
-			switch {
-			case b.t.Before(ev.t) && ev.t.Sub(b.t) <= shortWindow:
-				before.highOOO += b.highOOO
-				before.oooKnown += b.oooKnown
-				groupsBefore[b.group] = true
-				if b.highOOO > 0 {
-					groupsOOO[b.group] = true
-				}
-			case b.t.After(ev.t):
-				after.batches++
-				after.highOOO += b.highOOO
-				after.oooKnown += b.oooKnown
-			}
-		}
-		if len(groupsBefore) > 0 && len(groupsOOO) == len(groupsBefore) && after.batches >= 2 &&
-			share(after.highOOO, after.oooKnown) <= 0.02 && share(before.highOOO, before.oooKnown) > badShareOpen {
-			return verdict(5, SegFirewall, High,
-				fmt.Sprintf("%s of connections on every target had out-of-order packets before the shaper was disabled",
-					pct(share(before.highOOO, before.oooKnown))),
-				fmt.Sprintf("%s after it was disabled (%d batches)", pct(share(after.highOOO, after.oooKnown)), after.batches))
-		}
-		break
-	}
-
-	// Pattern 4: trouble only while the WAN is near capacity.
+	// Pattern 4: trouble only while the bottleneck queue is full.
 	if allOf(mineBad, (*batchSum).loaded) {
 		lowBad, lowTotal := 0, 0
 		for _, b := range all {
@@ -319,7 +252,7 @@ func (e *Engine) diagnose(group string) Verdict {
 		}
 		if share(lowBad, lowTotal) <= cleanShare {
 			return verdict(4, SegLocalBottleneck, High,
-				fmt.Sprintf("all %d bad batches ran while WAN load was over %.0f%% of capacity", len(mineBad), 100*highLoad),
+				fmt.Sprintf("all %d bad batches ran while ping latency was more than %d ms above the idle baseline", len(mineBad), rttInflationMs),
 				fmt.Sprintf("%s bad connections in %d connections at lower load", pct(share(lowBad, lowTotal)), lowTotal),
 				fmt.Sprintf("%d connections saw queueing delay over %d ms", sum(mineBad, func(b *batchSum) int { return b.rttInfl }), rttInflationMs))
 		}
@@ -333,15 +266,15 @@ func (e *Engine) diagnose(group string) Verdict {
 			v4Total += g.v4Total
 			v4Batches += g.v4Batches
 		}
-		if v4Batches >= 2 && share(v4Bad, v4Total) <= cleanShare {
+		if v4Batches >= 1 && share(v4Bad, v4Total) <= cleanShare {
 			return verdict(9, SegIPv6, High, mineShare+", all over IPv6",
 				fmt.Sprintf("IPv4 batches were clean: %s bad of %d connections", pct(share(v4Bad, v4Total)), v4Total))
 		}
 	}
 
 	// Pattern 8: stall at the first full-size segment, large DF pings fail.
-	small, okS := e.icmpLoss(56)
-	large, okL := e.icmpLoss(1472)
+	small, okS := s.icmpLoss(56)
+	large, okL := s.icmpLoss(1472)
 	if mtu := sum(mineBad, func(b *batchSum) int { return b.mtuStall }); mtu > 0 && okS && okL && large >= 0.9 && small <= 0.1 {
 		return verdict(8, SegPathMTU, High,
 			fmt.Sprintf("%d connections stalled before receiving a full-size segment", mtu),
@@ -356,39 +289,26 @@ func (e *Engine) diagnose(group string) Verdict {
 			dTotal += g.downTotal
 			dBatches += g.downB
 		}
-		if lossy := sum(mineBad, func(b *batchSum) int { return b.uploadLossy }); lossy > 0 && dBatches >= 2 && share(dBad, dTotal) <= cleanShare {
+		if lossy := sum(mineBad, func(b *batchSum) int { return b.uploadLossy }); lossy > 0 && dBatches >= 1 && share(dBad, dTotal) <= cleanShare {
 			return verdict(10, SegUpstream, Medium,
-				fmt.Sprintf("%d uploads retransmitted more than %s of their bytes", lossy, pct(e.th.UploadRetransRatio)),
+				fmt.Sprintf("%d uploads retransmitted more than %s of their bytes", lossy, pct(s.th.UploadRetransRatio)),
 				fmt.Sprintf("downloads were clean: %s bad of %d connections", pct(share(dBad, dTotal)), dTotal))
 		}
 	}
 
 	// Pattern 12: new connections fail while established flows stay healthy.
 	if cf := sum(mineBad, func(b *batchSum) int { return b.connectFail }); badConns > 0 && cf*2 >= badConns {
-		cBad, cTotal, nearBad, nearTotal := 0, 0, 0, 0
-		for _, c := range e.connects {
-			if c.t.Before(e.now.Add(-shortWindow)) {
-				continue
-			}
+		cBad, cTotal := 0, 0
+		for _, c := range s.connects {
 			cTotal++
 			if c.bad {
 				cBad++
 			}
-			if c.nearLoad {
-				nearTotal++
-				if c.bad {
-					nearBad++
-				}
-			}
 		}
 		if badConns-cf <= int(cleanShare*float64(myTotal)) {
 			ev := []string{fmt.Sprintf("%d of %d bad connections failed at connect; established flows were healthy", cf, badConns)}
-			if cTotal >= 10 {
+			if cTotal >= 3 {
 				ev = append(ev, fmt.Sprintf("%s of %d connect probes timed out or needed a SYN retransmit", pct(share(cBad, cTotal)), cTotal))
-			}
-			if nearTotal >= 5 && share(nearBad, nearTotal) > 2*share(cBad-nearBad, cTotal-nearTotal) {
-				ev = append(ev, fmt.Sprintf("connect failures rise with connection rate: %s just after a batch opened its connections, %s otherwise",
-					pct(share(nearBad, nearTotal)), pct(share(cBad-nearBad, cTotal-nearTotal))))
 			}
 			return verdict(12, SegGatewayOrFirewall, Medium, ev...)
 		}
@@ -405,22 +325,14 @@ func (e *Engine) diagnose(group string) Verdict {
 			ev = append(ev, fmt.Sprintf("ICMP loss: %s at 1472 bytes, %s at 56 bytes%s", pct(large), pct(small), note))
 		}
 		conf := Medium
-		if n := len(e.optics); n > 0 && e.now.Sub(e.optics[n-1].t) <= longWindow {
-			o := e.optics[n-1]
-			if o.rx < o.low {
+		if s.opticsRx != nil && s.opticsLow != nil {
+			rx, low := *s.opticsRx, *s.opticsLow
+			if rx < low {
 				conf = High
-				ev = append(ev, fmt.Sprintf("gateway optical receive power %.3f is below its low-alarm threshold %.3f", o.rx, o.low))
+				ev = append(ev, fmt.Sprintf("gateway optical receive power %.3f is below its low-alarm threshold %.3f", rx, low))
 			} else {
-				ev = append(ev, fmt.Sprintf("gateway optical receive power %.3f is above its low-alarm threshold %.3f", o.rx, o.low))
+				ev = append(ev, fmt.Sprintf("gateway optical receive power %.3f is above its low-alarm threshold %.3f", rx, low))
 			}
-		}
-		var hOOO, kOOO int
-		for _, g := range gs {
-			hOOO += g.highOOO
-			kOOO += g.oooKnown
-		}
-		if share(hOOO, kOOO) > badShareOpen && okS && small <= 0.01 {
-			ev = append(ev, "out-of-order packets on every target with clean ICMP also fits a firewall shaper (pattern 5): disable it, then run `stallhound mark shaper_disabled`")
 		}
 		return verdict(2, SegAccess, conf, ev...)
 	}
@@ -428,35 +340,11 @@ func (e *Engine) diagnose(group string) Verdict {
 	someClean := len(cleanGroups) > 0
 	meanOOO := 0.0
 	if n := sum(mineBad, func(b *batchSum) int { return b.oooBadN }); n > 0 {
-		var s float64
+		var total float64
 		for _, b := range mineBad {
-			s += b.oooBadSum
+			total += b.oooBadSum
 		}
-		meanOOO = s / float64(n)
-	}
-
-	// Pattern 3: one network, the same hours, day after day.
-	if someClean {
-		days := 0
-		var dates []string
-		for d, hours := range e.hourly[group] {
-			h := hours[e.now.Hour()]
-			if h.total > 0 && share(h.bad, h.total) > badShareOpen {
-				days++
-				dates = append(dates, d)
-			}
-		}
-		sort.Strings(dates)
-		if infl := sum(mineBad, func(b *batchSum) int { return b.rttInfl }); days >= 3 && infl > 0 {
-			conf := Medium
-			if days >= 5 {
-				conf = High
-			}
-			return verdict(3, SegInterconnect, conf, mineShare,
-				fmt.Sprintf("the same hour (%02d:00) was bad on %d days: %s", e.now.Hour(), days, strings.Join(dates, ", ")),
-				fmt.Sprintf("%d connections saw queueing delay over %d ms", infl, rttInflationMs),
-				"clean at the same time: "+strings.Join(cleanGroups, ", "))
-		}
+		meanOOO = total / float64(n)
 	}
 
 	// Pattern 6: the sender went idle; nothing was lost or reordered.
@@ -499,7 +387,7 @@ func (e *Engine) diagnose(group string) Verdict {
 
 	// A capture that shows clean arrival at the firewall but loss at the
 	// host puts the fault on the LAN side.
-	capt := e.latestCapture(group, since)
+	capt := s.latestCapture(group)
 	if capt != nil && capt.LossAt == record.LossLAN {
 		return verdict(13, SegHostLAN, Medium, mineShare,
 			"the firewall's WAN capture shows the packets arriving intact; they go missing between the firewall and this host")
@@ -507,25 +395,25 @@ func (e *Engine) diagnose(group string) Verdict {
 
 	// Pattern 1: a minority of connections to some CDNs, high out-of-order
 	// ratio, clean controls, clean ICMP.
-	if !everyGroupBad && meanOOO > e.th.OOORatio && (!okS || small <= 0.01) {
+	if !everyGroupBad && meanOOO > s.th.OOORatio && (!okS || small <= 0.01) {
 		ev := []string{mineShare, fmt.Sprintf("the bad connections averaged an out-of-order ratio of %s", pct(meanOOO))}
 		conf := Medium
 		switch {
 		case len(cleanControls) > 0:
-			ev = append(ev, "the control targets on other networks were clean over the same hour")
+			ev = append(ev, "the control targets on other networks were clean in the same run")
 		case someClean:
 			ev = append(ev, "no control targets reported, but these groups were clean: "+strings.Join(cleanGroups, ", "))
 			conf = Low
 		default:
-			ev = append(ev, "no clean comparison group in the last hour")
+			ev = append(ev, "no clean comparison group in this run")
 			conf = Low
 		}
 		if okS {
 			ev = append(ev, fmt.Sprintf("ICMP was clean: %s loss at 56 bytes", pct(small)))
 		} else {
-			ev = append(ev, "no ICMP data for the same hour")
+			ev = append(ev, "no ping data in this run")
 		}
-		if r := e.latestRetest(group, record.RetestFixedPort, since); r != nil && r.Total >= 3 {
+		if r := s.latestRetest(group, record.RetestFixedPort); r != nil && r.Total >= 3 {
 			if r.Bad == r.Total {
 				conf = raise(conf, 1)
 				ev = append(ev, fmt.Sprintf("fixed source port: all %d repeats from port %d were bad, so the fault follows the flow's hash", r.Total, r.LocalPort))
@@ -533,7 +421,7 @@ func (e *Engine) diagnose(group string) Verdict {
 				ev = append(ev, fmt.Sprintf("fixed source port: %d of %d repeats from port %d were bad", r.Bad, r.Total, r.LocalPort))
 			}
 		}
-		if r := e.latestRetest(group, record.RetestAltPath, since); r != nil && r.Total >= 4 {
+		if r := s.latestRetest(group, record.RetestAltPath); r != nil && r.Total >= 4 {
 			if r.Bad == 0 {
 				conf = raise(conf, 1)
 				ev = append(ev, fmt.Sprintf("alternate path: all %d connections through the backup WAN were clean, which clears the host, the LAN and the target", r.Total))
@@ -542,12 +430,12 @@ func (e *Engine) diagnose(group string) Verdict {
 				ev = append(ev, fmt.Sprintf("alternate path: %d of %d connections through the backup WAN were also bad", r.Bad, r.Total))
 			}
 		}
-		pin := e.latestRetest(group, record.RetestEdgePin, since)
-		others := e.latestRetest(group, record.RetestOtherEdges, since)
+		pin := s.latestRetest(group, record.RetestEdgePin)
+		others := s.latestRetest(group, record.RetestOtherEdges)
 		if pin != nil && others != nil {
 			ev = append(ev, fmt.Sprintf("edge pinning: %d of %d bad on edge %s, %d of %d bad on the CDN's other edges", pin.Bad, pin.Total, pin.Edge, others.Bad, others.Total))
 		}
-		if r := e.latestRetest(group, record.RetestFamilySwap, since); r != nil {
+		if r := s.latestRetest(group, record.RetestFamilySwap); r != nil {
 			ev = append(ev, fmt.Sprintf("family swap: %d of %d bad over %s", r.Bad, r.Total, r.Family))
 		}
 		if capt != nil && capt.LossAt == record.LossUpstream {
@@ -562,4 +450,44 @@ func (e *Engine) diagnose(group string) Verdict {
 	}
 
 	return verdict(0, SegUnknown, Low, mineShare, "the evidence so far does not match a catalogued pattern")
+}
+
+// bufferbloat reports latency under load when no group had bad batches.
+func (s *state) bufferbloat() (Verdict, bool) {
+	var infl []float64
+	for i := range s.batches {
+		if p := s.batches[i].inflation; p != nil {
+			infl = append(infl, *p)
+		}
+	}
+	if len(infl) == 0 {
+		return Verdict{}, false
+	}
+	sort.Float64s(infl)
+	med := infl[len(infl)/2]
+	if med <= rttInflationMs {
+		return Verdict{}, false
+	}
+	v := verdict(4, SegLocalBottleneck, Medium,
+		fmt.Sprintf("ping latency rose by a median of %.0f ms while transfers ran (%d batches)", med, len(infl)),
+		"the transfers themselves were healthy: the queue at your bottleneck fills under load")
+	v.Groups = []string{"all"}
+	return v, true
+}
+
+// suggestions are hints that are not verdicts.
+func (s *state) suggestions() []string {
+	var out []string
+	groups, withOOO := map[string]bool{}, map[string]bool{}
+	for i := range s.batches {
+		b := &s.batches[i]
+		groups[b.group] = true
+		if b.highOOO > 0 {
+			withOOO[b.group] = true
+		}
+	}
+	if len(groups) >= 2 && len(withOOO) == len(groups) {
+		out = append(out, "Out-of-order packets showed up on every target. If your firewall shapes traffic, disable the shaper and run stallhound again.")
+	}
+	return out
 }

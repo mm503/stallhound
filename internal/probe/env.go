@@ -34,8 +34,6 @@ type Env struct {
 	Budget  *Budget
 	DNS     *Resolver
 	ASN     *ASNResolver
-	// WANLoad returns the latest WAN load ratio, or nil when unknown.
-	WANLoad func() *float64
 	// WANCapacityMbps is the WAN capacity used for load ratios; 0 when
 	// unknown.
 	WANCapacityMbps float64
@@ -47,7 +45,7 @@ type Env struct {
 
 // NewEnv builds an Env with its helpers.
 func NewEnv(cfg *config.Config, version string, log *slog.Logger) *Env {
-	e := &Env{Cfg: cfg, Version: version, Log: log, WANLoad: func() *float64 { return nil }}
+	e := &Env{Cfg: cfg, Version: version, Log: log}
 	e.Budget = NewBudget()
 	e.nextPort = cfg.Capture.PortLo + int(time.Now().UnixNano()%int64(cfg.Capture.PortHi-cfg.Capture.PortLo+1))
 	e.DNS = NewResolver(cfg.DNS.PublicResolver)

@@ -171,7 +171,7 @@ func (e *Env) failedBatch(t *config.Target, family, probeName, retest string, er
 	now := time.Now()
 	c := &record.Conn{TS: now, Probe: probeName, Batch: e.NewBatchID(), Target: t.Name,
 		Group: t.Group, Family: family, Direction: "download", ErrKind: record.ErrConnect, Err: err.Error(),
-		Retest: retest, WANLoad: e.WANLoad()}
+		Retest: retest}
 	if t.Kind == config.KindUpload {
 		c.Direction = "upload"
 	}

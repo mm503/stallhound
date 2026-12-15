@@ -81,8 +81,6 @@ type Conn struct {
 	PMTU            *uint64  `json:"pmtu,omitempty"`
 	TotalRetrans    *uint64  `json:"total_retrans,omitempty"`
 
-	// WANLoad is the WAN load ratio just before the batch started.
-	WANLoad *float64 `json:"wan_load,omitempty"`
 	// SelfLoad is the batch's own aggregate goodput as a share of WAN
 	// capacity; absent when the capacity is unknown.
 	SelfLoad *float64 `json:"self_load,omitempty"`
@@ -107,7 +105,6 @@ const (
 	ObsContext = "context"
 	ObsDNS     = "dns"
 	ObsEvent   = "event"
-	ObsEpisode = "episode"
 	ObsCapture = "capture"
 	ObsRetest  = "retest"
 	ObsNDT     = "ndt7"
@@ -115,10 +112,8 @@ const (
 
 // Event names.
 const (
-	EventFailover       = "failover"
-	EventShaperDisabled = "shaper_disabled"
-	EventShaperEnabled  = "shaper_enabled"
-	EventSteering       = "cdn_steering"
+	EventFailover = "failover"
+	EventSteering = "cdn_steering"
 )
 
 // Obs is one auxiliary observation; Kind says which fields are meaningful.
@@ -157,25 +152,9 @@ type Obs struct {
 	CNAME     string   `json:"cname,omitempty"`
 	Disagree  bool     `json:"resolvers_disagree,omitempty"`
 
-	Episode *Episode `json:"episode,omitempty"`
 	Capture *Capture `json:"capture,omitempty"`
 	Retest  *Retest  `json:"retest,omitempty"`
 	NDT     *NDT     `json:"ndt,omitempty"`
-}
-
-// Episode is a logged episode transition (state open, update or close).
-type Episode struct {
-	ID         string    `json:"id"`
-	State      string    `json:"state"`
-	Group      string    `json:"group"`
-	Start      time.Time `json:"start"`
-	End        time.Time `json:"end,omitzero"`
-	Pattern    int       `json:"pattern"`
-	Name       string    `json:"name"`
-	Segment    string    `json:"segment"`
-	Confidence string    `json:"confidence"`
-	BadShare   float64   `json:"bad_share"`
-	Evidence   []string  `json:"evidence,omitempty"`
 }
 
 // Capture is the outcome of an evidence capture.
