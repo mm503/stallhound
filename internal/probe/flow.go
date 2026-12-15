@@ -24,6 +24,7 @@ type FlowSpec struct {
 	Probe     string
 	Batch     string
 	Target    *config.Target
+	Index     int // position in the batch, from 0
 	Family    string
 	URL       string
 	Header    http.Header
@@ -103,6 +104,14 @@ func (e *Env) RunFlow(ctx context.Context, s FlowSpec) *FlowResult {
 			mu.Lock()
 			pc = c
 			mu.Unlock()
+			if e.Watch != nil {
+				want := s.Range
+				if s.Upload > 0 {
+					want = s.Upload
+				}
+				e.Watch(FlowStart{Batch: s.Batch, Target: s.Target.Name, Group: s.Target.Group, Family: s.Family,
+					Index: s.Index, Want: want, Retest: s.Retest, Conn: c})
+			}
 			return c, nil
 		},
 		DisableKeepAlives:   true,

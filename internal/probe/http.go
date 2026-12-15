@@ -262,7 +262,7 @@ func (e *Env) RunParallel(ctx context.Context, t *config.Target, family string, 
 	results := make([]*FlowResult, flows)
 	run := func(i int) {
 		results[i] = e.RunFlow(ctx, FlowSpec{
-			Probe: config.KindHTTPParallel, Batch: b.ID, Target: t, Family: family, URL: p.url, Header: p.hdr,
+			Probe: config.KindHTTPParallel, Batch: b.ID, Target: t, Index: i, Family: family, URL: p.url, Header: p.hdr,
 			IP: ips[i%len(ips)], Dial: DialOpts{SourceIP: o.SourceIP, LocalPort: o.LocalPort},
 			Timeout: t.Timeout.D(), Range: int64(t.Range), Retest: o.Retest, TSOverlay: b.Start,
 		})
