@@ -52,6 +52,13 @@ func (t *echoTracker) recv(seq int, rtt time.Duration) {
 	t.rtts = append(t.rtts, rtt)
 }
 
+// answered is the number of echoes that have had a reply.
+func (t *echoTracker) answered() int {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return len(t.rtts)
+}
+
 func (t *echoTracker) stats(end time.Time, grace time.Duration) pingStats {
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -69,10 +76,25 @@ func (t *echoTracker) stats(end time.Time, grace time.Duration) pingStats {
 	return s
 }
 
-// icmpPrivileged says whether to use raw ICMP sockets. Root on Linux uses
-// them; everyone else uses datagram ICMP sockets, which macOS allows for
-// all users and Linux allows within net.ipv4.ping_group_range.
-func icmpPrivileged() bool { return runtime.GOOS == "linux" && os.Geteuid() == 0 }
+// icmpPrivileged says whether to use raw ICMP sockets. On Linux, root or
+// anyone who can open a raw socket (CAP_NET_RAW) uses them; everyone else
+// uses datagram ICMP sockets, which Linux allows within
+// net.ipv4.ping_group_range and macOS allows for all users.
+var icmpPrivileged = sync.OnceValue(func() bool {
+	if runtime.GOOS != "linux" {
+		return false
+	}
+	return os.Geteuid() == 0 || canOpenRawICMP()
+})
+
+func canOpenRawICMP() bool {
+	c, err := icmp.ListenPacket("ip4:icmp", "0.0.0.0")
+	if err != nil {
+		return false
+	}
+	c.Close()
+	return true
+}
 
 // ping sends count echoes with size bytes of payload to ip, interval apart.
 // df sets Don't Fragment. pro-bing cannot set it on macOS, so there IPv4
@@ -120,9 +142,6 @@ func DetectPrivileges() Privileges {
 	} else {
 		p.ICMP = true
 	}
-	if c, err := icmp.ListenPacket("ip4:icmp", "0.0.0.0"); err == nil {
-		c.Close()
-		p.Raw = true
-	}
+	p.Raw = canOpenRawICMP()
 	return p
 }
