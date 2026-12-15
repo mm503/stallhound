@@ -135,3 +135,21 @@ func TestSamplerLast(t *testing.T) {
 		t.Fatalf("Last = %+v, %v; want AppRx 42", last, ok)
 	}
 }
+
+// A kernel that reports min_rtt as unset (0) must not get the macOS
+// fallback: the minimum stays absent.
+func TestDeriveUnsetMinRTTStaysAbsent(t *testing.T) {
+	var ss []Sample
+	for i, rttMs := range []uint64{40, 12, 30} {
+		var s Sample
+		s.TMs = float64(i * 100)
+		s.Set(RTT, rttMs*1000)
+		s.Set(MinRTT, 0)
+		ss = append(ss, s)
+	}
+	m := Derive(ss, false)
+	if m.MinRTTMs != nil || m.QueueP95Ms != nil || m.MinRTTApprox {
+		t.Errorf("MinRTTMs %v, QueueP95Ms %v, approx %v; want nil, nil, false",
+			m.MinRTTMs, m.QueueP95Ms, m.MinRTTApprox)
+	}
+}

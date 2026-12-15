@@ -15,8 +15,11 @@ import (
 // lacks (rcv_space, min_rtt, data_segs_in, rcv_ooopack, bytes_acked, ...)
 // stays absent.
 func fill(ci *unix.TCPConnectionInfo, s *Sample) {
-	s.Set(RTT, uint64(ci.Srtt)*1000)
-	s.Set(RTTVar, uint64(ci.Rttvar)*1000)
+	// Srtt and Rttvar are 0 until the first RTT measurement: absent, not zero.
+	if ci.Srtt > 0 {
+		s.Set(RTT, uint64(ci.Srtt)*1000)
+		s.Set(RTTVar, uint64(ci.Rttvar)*1000)
+	}
 	s.Set(SndMSS, uint64(ci.Maxseg))
 	s.Set(RcvWnd, uint64(ci.Rcv_wnd))
 	s.Set(BytesReceived, ci.Rxbytes)
