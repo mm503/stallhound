@@ -292,3 +292,39 @@ targets:
 		t.Errorf("connects = %+v; want the connect check run", rep.Connects)
 	}
 }
+
+// A transfer that breaks during the pre-flight check may be the very fault
+// the run is here to find, so the target is kept and probed. A target that
+// answers 404 cannot be probed at all and is skipped.
+func TestValidationKeepsNetworkErrors(t *testing.T) {
+	whole := server(t, false).Config.Handler
+	breaks := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Range") == "bytes=0-1048575" {
+			w.Header().Set("Content-Range", "bytes 0-1048575/2097152")
+			w.Header().Set("Content-Length", strconv.Itoa(1<<20))
+			w.WriteHeader(http.StatusPartialContent)
+			w.Write(make([]byte, 300_000)) // short of Content-Length: the server drops the connection
+			return
+		}
+		whole.ServeHTTP(w, r)
+	}))
+	t.Cleanup(breaks.Close)
+	missing := httptest.NewServer(http.NotFoundHandler())
+	t.Cleanup(missing.Close)
+	r, p := runner(t, breaks, missing)
+	rep := r.Run(context.Background(), p)
+	var probed []string
+	for _, b := range rep.Batches {
+		probed = append(probed, b.Target.Name)
+	}
+	if strings.Join(probed, ",") != "cdn" {
+		t.Errorf("batches for %v; want cdn kept and ctl skipped", probed)
+	}
+	if notes := strings.Join(rep.Notes, "\n"); !strings.Contains(notes, "cdn (IPv4) failed its pre-flight check") ||
+		!strings.Contains(notes, "probing it anyway") {
+		t.Errorf("notes = %q; want the failed pre-flight check of cdn mentioned", rep.Notes)
+	}
+	if s := fmt.Sprint(rep.Skipped); !strings.Contains(s, "ctl (IPv4)") || !strings.Contains(s, "404") {
+		t.Errorf("skipped = %s; want ctl listed with its 404", s)
+	}
+}
