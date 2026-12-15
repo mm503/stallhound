@@ -89,9 +89,12 @@ func TestPlanUnknownName(t *testing.T) {
 
 func TestOptionsValidate(t *testing.T) {
 	for name, mod := range map[string]func(*Options){
-		"flows":  func(o *Options) { o.Flows = 17 },
-		"repeat": func(o *Options) { o.Repeat = 0 },
-		"every":  func(o *Options) { o.Repeat, o.Every = 3, 5*time.Second },
+		"flows":           func(o *Options) { o.Flows = 17 },
+		"negative flows":  func(o *Options) { o.Flows = -1 },
+		"negative size":   func(o *Options) { o.Size = -1 },
+		"negative repeat": func(o *Options) { o.Repeat = -2 },
+		"repeat":          func(o *Options) { o.Repeat = 0 },
+		"every":           func(o *Options) { o.Repeat, o.Every = 3, 5*time.Second },
 	} {
 		o := DefaultOptions()
 		mod(&o)

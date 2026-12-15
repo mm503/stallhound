@@ -31,9 +31,13 @@ func DefaultOptions() Options {
 	return Options{Repeat: 1, Every: 30 * time.Second, Upload: true, FollowUps: true, Controls: true}
 }
 
-// Validate refuses options that break the rate limits.
+// Validate refuses options that are out of range or break the rate limits.
 func (o Options) Validate() error {
 	switch {
+	case o.Flows < 0:
+		return fmt.Errorf("-n %d: must be at least 1", o.Flows)
+	case o.Size < 0:
+		return fmt.Errorf("--size must not be negative")
 	case o.Flows > 16:
 		return fmt.Errorf("-n %d: at most 16 connections per batch; bursts trip SYN rate limits", o.Flows)
 	case o.Repeat < 1:
