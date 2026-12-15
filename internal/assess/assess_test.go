@@ -244,8 +244,8 @@ func TestAllLoadedIsNotBufferbloat(t *testing.T) {
 			t.Fatalf("pattern 4 with no unloaded batches to compare: %v", v.Evidence)
 		}
 	}
-	// Every batch is loaded, so the clean control is not a comparison either.
-	expect(t, res, 1, assess.SegISPOrInterconnect, assess.Low)
+	// Every batch is loaded, so all of them are compared: the clean control counts.
+	expect(t, res, 1, assess.SegISPOrInterconnect, assess.Medium)
 }
 
 // One bad batch on each of two targets of the same group is not a repeat:
