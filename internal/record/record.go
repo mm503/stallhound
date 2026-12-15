@@ -133,7 +133,6 @@ type Obs struct {
 
 	// context
 	Iface     string            `json:"iface,omitempty"`
-	WANLoad   *float64          `json:"wan_load,omitempty"`
 	RxMbps    *float64          `json:"rx_mbps,omitempty"`
 	TxMbps    *float64          `json:"tx_mbps,omitempty"`
 	IfErrors  *uint64           `json:"if_errors,omitempty"` // errors and drops since the previous reading

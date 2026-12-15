@@ -123,11 +123,20 @@ func (s *state) groupShare(group string) (batches, bad, total int) {
 }
 
 // icmpLoss returns the mean ping loss at one payload size over the run.
+// Loss on pings sent under load is the full queue, not the path, so the
+// idle series decide when there are any.
 func (s *state) icmpLoss(size int) (float64, bool) {
+	idle := false
+	for _, p := range s.pings {
+		if p.Size == size && !p.Loaded {
+			idle = true
+			break
+		}
+	}
 	var sum float64
 	n := 0
 	for _, p := range s.pings {
-		if p.Size == size {
+		if p.Size == size && (!idle || !p.Loaded) {
 			sum += p.Loss
 			n++
 		}
@@ -250,10 +259,10 @@ func (s *state) diagnose(group string) Verdict {
 				lowTotal += b.total
 			}
 		}
-		if share(lowBad, lowTotal) <= cleanShare {
+		if lowTotal > 0 && share(lowBad, lowTotal) <= cleanShare {
 			return verdict(4, SegLocalBottleneck, High,
 				fmt.Sprintf("all %d bad batches ran while ping latency was more than %d ms above the idle baseline", len(mineBad), rttInflationMs),
-				fmt.Sprintf("%s bad connections in %d connections at lower load", pct(share(lowBad, lowTotal)), lowTotal),
+				fmt.Sprintf("%s bad connections in %d connections while ping latency stayed near the baseline", pct(share(lowBad, lowTotal)), lowTotal),
 				fmt.Sprintf("%d connections saw queueing delay over %d ms", sum(mineBad, func(b *batchSum) int { return b.rttInfl }), rttInflationMs))
 		}
 	}
