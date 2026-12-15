@@ -1,0 +1,12 @@
+
+Link      en0  Wi-Fi  (results include your Wi-Fi link)
+Skipped   traceroute: needs root: run with sudo
+
+TARGET           FAM   CONNS  MEDIAN     BAD  WORST
+debian-fastly    IPv4  8      92.8 MB/s  0    
+cloudflare-down  IPv4  8      92.8 MB/s  0    
+leaseweb-dal     IPv4  8      92.8 MB/s  0    
+
+Verdict   No fault found
+          Intermittent faults can hide from one run: stallhound check --repeat 10
+Moved     1.9 GB in 41 s
