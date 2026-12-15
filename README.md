@@ -68,13 +68,16 @@ Exit status: 0 when no fault was found, 1 when one was, 2 on an error.
 | Check | Without sudo | With sudo |
 | --- | --- | --- |
 | Transfers, TCP statistics, DNS | yes | yes |
-| Ping (latency under load, large-packet loss) | macOS yes; Linux if `net.ipv4.ping_group_range` allows | yes |
+| Ping (latency under load, large-packet loss) | macOS expected to work; Linux if `net.ipv4.ping_group_range` allows | yes |
 | TCP traceroute | no | yes |
-| Packet capture and `--pcap` | no (macOS: yes with Wireshark's ChmodBPF) | yes |
+| Packet capture and `--pcap` | no (macOS: expected to work with Wireshark's ChmodBPF) | yes |
 
 On Linux, a binary with `CAP_NET_RAW` (for example after
-`setcap cap_net_raw+ep stallhound`) can ping, trace and capture without
-sudo.
+`setcap cap_net_raw+ep stallhound`) is expected to ping, trace and capture
+without sudo.
+
+Entries marked "expected" have not been checked on real hardware yet; see
+"What it cannot see" in [docs/usage.md](docs/usage.md#what-it-cannot-see).
 
 stallhound lists every check it skipped, and why, on the final screen.
 
