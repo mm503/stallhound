@@ -8,7 +8,7 @@ import (
 )
 
 func TestExampleConfig(t *testing.T) {
-	raw, err := os.ReadFile("../../deploy/config.example.yaml")
+	raw, err := os.ReadFile("../../config.example.yaml")
 	if err != nil {
 		t.Fatal(err)
 	}

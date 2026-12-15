@@ -1,7 +1,7 @@
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 LDFLAGS := -s -w -X main.version=$(VERSION)
 
-.PHONY: build test vet linux docker
+.PHONY: build test vet linux
 build:
 	go build -ldflags "$(LDFLAGS)" -o stallhound ./cmd/stallhound
 
@@ -15,6 +15,3 @@ test:
 
 vet:
 	go vet ./... && GOOS=linux go vet ./...
-
-docker:
-	docker build -t stallhound:$(VERSION) --build-arg VERSION=$(VERSION) .
