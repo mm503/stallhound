@@ -1,5 +1,54 @@
 # Changelog
 
+## [0.2.0](https://github.com/mm503/stallhound/compare/v0.1.2...v0.2.0) (2026-12-15)
+
+
+### ⚠ BREAKING CHANGES
+
+* on-demand configuration with built-in targets
+* remove the background agent
+
+### Features
+
+* assess one run instead of tracking episodes ([0eae955](https://github.com/mm503/stallhound/commit/0eae95517b315bf5058d3c4784bf0ef21f83f620))
+* capture probe traffic on macOS with BPF, and dump it all for --pcap ([ba6654d](https://github.com/mm503/stallhound/commit/ba6654da25325c52da4775af1800583b64854273))
+* detect the default interface and Wi-Fi on Linux and macOS ([a2706c9](https://github.com/mm503/stallhound/commit/a2706c990fda89c13b861f4649f05cba188364fc))
+* on-demand configuration with built-in targets ([68ffd27](https://github.com/mm503/stallhound/commit/68ffd278d39a6cd13ff45b094e5306eba4930d1a))
+* orchestrate one on-demand run ([079be30](https://github.com/mm503/stallhound/commit/079be30d563bebebf5bfb4da47a1b613b7656436))
+* read per-connection TCP statistics on macOS ([fef0ec5](https://github.com/mm503/stallhound/commit/fef0ec547c41b8e84c89422b221956bdc2365bbe))
+* render runs live, as plain lines, and as a final screen ([830425e](https://github.com/mm503/stallhound/commit/830425e4567476fb584107eb9e1ec21160517651))
+* run pings without root and set Don't Fragment on macOS ([deab4fa](https://github.com/mm503/stallhound/commit/deab4fa16a81a1410a40ef74e2509610e48d6a48))
+* stallhound check, targets and version commands ([bf2a704](https://github.com/mm503/stallhound/commit/bf2a704621e01cd277796669fbaea727616ac243))
+* tell a watcher about each flow as it opens ([18d5603](https://github.com/mm503/stallhound/commit/18d5603706dfee228b0a6a5196c06572e2270eaf))
+
+
+### Bug Fixes
+
+* compare against all batches when every batch is loaded ([9085f51](https://github.com/mm503/stallhound/commit/9085f51d6ee0586c56ee91cac43da6a4f2d18c0f))
+* count only this series' own replies in the macOS DF ping ([a64f4f4](https://github.com/mm503/stallhound/commit/a64f4f472a9543413bc10b62eed1b01114fc0214))
+* detect ping access with a payload pro-bing accepts ([cda51a9](https://github.com/mm503/stallhound/commit/cda51a957f22bf226cb7f55013fa8633a4774b0d))
+* drop refused and interrupted results from a run, pace follow-ups ([1363d30](https://github.com/mm503/stallhound/commit/1363d30b83854ee07b180ca99b63ea7b301d8998))
+* exit 2 when no batch finished and 130 when stopped by Ctrl-C ([5ef53a6](https://github.com/mm503/stallhound/commit/5ef53a6dde7691bd636f5a2318654f6ec5ccfc2d))
+* keep a target whose pre-flight check hit a network error ([c9a6679](https://github.com/mm503/stallhound/commit/c9a6679616c8888f0ff4e3c5a8692c9777de7e66))
+* keep unmeasured RTT absent on macOS ([5e9f488](https://github.com/mm503/stallhound/commit/5e9f48846e1f6205432bb8e14c97c1accdb1cc94))
+* keep Watch off the terminal, collapse finished batches in live view, tidy edge cases ([ae4cb40](https://github.com/mm503/stallhound/commit/ae4cb40879896b7c6f917f5a5669474aca48959d))
+* let a reset connection trigger follow-ups ([ddbd58c](https://github.com/mm503/stallhound/commit/ddbd58c3d439cfbf925c9d3fb86b65ed36c25950))
+* let a second Ctrl-C quit at once ([b94198b](https://github.com/mm503/stallhound/commit/b94198b7564031b0cee0f0ab8d16edd1ecfc27e5))
+* make --size change a URL's bytes= parameter too ([b58089f](https://github.com/mm503/stallhound/commit/b58089f0a0df7600578bcd83abae626f2d07b90c))
+* print -v log lines above the live view instead of through it ([9747aeb](https://github.com/mm503/stallhound/commit/9747aebdd1a11a12dc13f4920ce52d2a499ff5ba))
+* refuse negative -n and --size ([afd0a07](https://github.com/mm503/stallhound/commit/afd0a07e20b32672a4af28dd892bbad4b1d143bd))
+* report a capture that a read error ended early ([57dbaab](https://github.com/mm503/stallhound/commit/57dbaabaac657bea0c015119d83da0b9e101d51d))
+* say a capped verdict was not repeated on the same target ([c6388ea](https://github.com/mm503/stallhound/commit/c6388ea9c3d51f5469a0d58f22fdc82fcb569ac4))
+* skip a connect check in a family its host has no address in ([6e53095](https://github.com/mm503/stallhound/commit/6e53095a5a4114d0e8eb6d687504f30612de4133))
+* tighten assess repeats, loaded pings and pattern 4 comparison ([ac8c882](https://github.com/mm503/stallhound/commit/ac8c88263caa871bf1068abe516e9972760f4741))
+* use raw ICMP with CAP_NET_RAW, end DF series when answered, harden reader ([7033c59](https://github.com/mm503/stallhound/commit/7033c5948e5f2e5e2224d28591f873cf64d3db59))
+* wait for the WAN capture before removing its file ([d733bf5](https://github.com/mm503/stallhound/commit/d733bf5a66525b4a32864f7063b5f0297a63a45c))
+
+
+### Code Refactoring
+
+* remove the background agent ([0e48118](https://github.com/mm503/stallhound/commit/0e48118fd9e712c0d533ec4965a114c84c5bcd3a))
+
 ## [0.1.2](https://github.com/mm503/stallhound/compare/v0.1.1...v0.1.2) (2026-12-13)
 
 
