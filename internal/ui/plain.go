@@ -69,7 +69,7 @@ func batchLine(b *probe.Batch, ps *run.PingSummary) string {
 		badText = fmt.Sprintf("refused (HTTP %d)", b.Refused)
 	}
 	line := fmt.Sprintf("%s  %s  %d conns  median %s  %s%s", b.Target.Name, famName(b.Family),
-		len(b.Conns), mbs(b.Stats.MedianMbps), badText, kind)
+		len(b.Conns), medianText(b), badText, kind)
 	if ps != nil && ps.Loss56 != nil {
 		line += fmt.Sprintf("  ping loss %s", pct(*ps.Loss56))
 		if ps.RTTMs != nil && ps.IdleRTTMs != nil {

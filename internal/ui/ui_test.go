@@ -3,9 +3,12 @@ package ui
 import (
 	"bytes"
 	"flag"
+	"io"
+	"net"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -163,5 +166,167 @@ func TestLiveEventsAndStop(t *testing.T) {
 	}
 	if l.drawn != 0 {
 		t.Errorf("Stop left %d rows drawn", l.drawn)
+	}
+}
+
+// blockingWriter holds every Write until release is closed.
+type blockingWriter struct {
+	entered chan struct{}
+	release chan struct{}
+	once    sync.Once
+}
+
+func (b *blockingWriter) Write(p []byte) (int, error) {
+	b.once.Do(func() { close(b.entered) })
+	<-b.release
+	return len(p), nil
+}
+
+func loopbackConn(t *testing.T) *probe.Conn {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { ln.Close() })
+	go func() {
+		if c, err := ln.Accept(); err == nil {
+			t.Cleanup(func() { c.Close() })
+		}
+	}()
+	c, err := net.Dial("tcp", ln.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { c.Close() })
+	return &probe.Conn{TCPConn: c.(*net.TCPConn), DialStart: time.Now()}
+}
+
+func TestWatchDoesNotWaitForTerminal(t *testing.T) {
+	bw := &blockingWriter{entered: make(chan struct{}), release: make(chan struct{})}
+	l := NewLive(bw, 100, false)
+	l.batches["b-0001"] = &liveBatch{header: "x", flows: []*liveFlow{
+		{index: 0, remote: "1.2.3.4:443", want: 1, dialStart: time.Now(), src: fakeSource{}, lastGrow: time.Now()}}}
+	l.order = []string{"b-0001"}
+	conn := loopbackConn(t)
+
+	redrawn := make(chan struct{})
+	go func() {
+		l.mu.Lock()
+		l.redraw(time.Now())
+		l.mu.Unlock()
+		close(redrawn)
+	}()
+	<-bw.entered // the redraw is now stuck inside Write, holding l.mu
+
+	watched := make(chan struct{})
+	go func() {
+		l.Watch(probe.FlowStart{Batch: "b-0002", Target: "t", Family: "ipv4", Index: 0, Want: 1, Conn: conn})
+		close(watched)
+	}()
+	select {
+	case <-watched:
+	case <-time.After(100 * time.Millisecond):
+		t.Error("Watch waited for the terminal write")
+	}
+	close(bw.release)
+	<-redrawn
+	l.Stop()
+}
+
+func TestLiveBatchDoneIsOneLine(t *testing.T) {
+	var buf bytes.Buffer
+	l := NewLive(&buf, 100, true)
+	rep := report(true)
+	l.Event(run.BatchDone{Batch: rep.Batches[0]})
+	out := buf.String()
+	if strings.Count(out, "\n") != 1 {
+		t.Errorf("finished batch took more than one line:\n%q", out)
+	}
+	if strings.Contains(out, "#1") {
+		t.Errorf("finished batch lists connections:\n%q", out)
+	}
+	if !strings.Contains(out, "\x1b[31m") || !strings.Contains(out, "bad 1") {
+		t.Errorf("summary line is not red or lacks the bad count:\n%q", out)
+	}
+	buf.Reset()
+	l.Event(run.BatchDone{Batch: rep.Batches[1]})
+	if strings.Contains(buf.String(), "\x1b[3") {
+		t.Errorf("clean batch is coloured: %q", buf.String())
+	}
+}
+
+func TestRowFreezesAfterCompletion(t *testing.T) {
+	now := time.Unix(100, 0)
+	f := &liveFlow{index: 0, remote: "1.2.3.4:443", want: 10 << 20, dialStart: now.Add(-10 * time.Second),
+		src: fakeSource{rx: 10 << 20}, lastGrow: now.Add(-10 * time.Second)}
+	first := row(f, now, 120, palette{})
+	later := row(f, now.Add(30*time.Second), 120, palette{})
+	if first != later {
+		t.Errorf("row changed after completion:\n%q\n%q", first, later)
+	}
+	if strings.Contains(later, "stalled") {
+		t.Errorf("finished flow shows a stall: %q", later)
+	}
+}
+
+func TestRowNeverExceedsWidth(t *testing.T) {
+	now := time.Unix(100, 0)
+	for _, width := range []int{1, 5, 14, 15, 30, 100} {
+		f := &liveFlow{index: 0, remote: "1.2.3.4:443", want: 20 << 20, dialStart: now.Add(-10 * time.Second),
+			src: fakeSource{rx: 1}, lastRx: 1, lastGrow: now.Add(-5 * time.Second)}
+		if got := row(f, now, width, palette{}); len([]rune(got)) > width {
+			t.Errorf("width %d: row is %d runes: %q", width, len([]rune(got)), got)
+		}
+	}
+}
+
+func TestLiveStop(t *testing.T) {
+	var buf bytes.Buffer
+	l := NewLive(&buf, 100, false)
+	l.Stop() // without Start must not block
+	l.Stop() // idempotent
+	l.Watch(probe.FlowStart{Batch: "b", Conn: loopbackConn(t)})
+	l.Event(run.Note{Text: "late"})
+	if len(l.pending) != 0 || len(l.batches) != 0 {
+		t.Error("Watch after Stop queued a flow")
+	}
+	if buf.String() != "note     late\n" {
+		t.Errorf("Event after Stop printed %q", buf.String())
+	}
+
+	l2 := NewLive(io.Discard, 100, false)
+	l2.Start()
+	l2.Stop()
+	l2.Stop()
+}
+
+func TestRefusedBatchShowsNoMedian(t *testing.T) {
+	rep := report(true)
+	rep.Batches[0].Refused = 429
+	var buf bytes.Buffer
+	Final(&buf, rep, false, false)
+	for _, line := range strings.Split(buf.String(), "\n") {
+		if strings.HasPrefix(line, "debian-fastly") && strings.Contains(line, "MB/s") {
+			t.Errorf("refused row shows a median: %q", line)
+		}
+	}
+	buf.Reset()
+	NewPlain(&buf).Event(run.BatchDone{Batch: rep.Batches[0]})
+	if !strings.Contains(buf.String(), "median -  refused") {
+		t.Errorf("plain batch line shows a median: %q", buf.String())
+	}
+}
+
+func TestFinalNoBatchFinished(t *testing.T) {
+	rep := &run.Report{Elapsed: time.Second}
+	var buf bytes.Buffer
+	Final(&buf, rep, false, false)
+	out := buf.String()
+	if !strings.Contains(out, "Verdict   No result: no batch finished") {
+		t.Errorf("missing no-result verdict:\n%s", out)
+	}
+	if strings.Contains(out, "No fault found") || strings.Contains(out, "--repeat") {
+		t.Errorf("claims no fault or hints at repeat:\n%s", out)
 	}
 }

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/mm503/stallhound/internal/probe"
 	"github.com/mm503/stallhound/internal/record"
 )
 
@@ -87,4 +88,13 @@ func connDetail(c *record.Conn) string {
 		parts = append(parts, c.Err)
 	}
 	return strings.Join(parts, ", ")
+}
+
+// medianText is the batch median, or "-" when the target refused the batch
+// and the connections say nothing about the path.
+func medianText(b *probe.Batch) string {
+	if b.Refused != 0 {
+		return "-"
+	}
+	return mbs(b.Stats.MedianMbps)
 }
