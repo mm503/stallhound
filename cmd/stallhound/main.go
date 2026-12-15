@@ -163,6 +163,9 @@ func cmdCheck(args []string, stdout, stderr io.Writer) int {
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	// After the first Ctrl-C, restore the default handling, so a second one
+	// quits at once.
+	context.AfterFunc(ctx, stop)
 	logLevel := slog.LevelError + 1 // quiet: problems reach the screen as events
 	if verbose {
 		logLevel = slog.LevelWarn

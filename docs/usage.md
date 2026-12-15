@@ -42,7 +42,7 @@ measured alongside the batch.
 When stdout is not a terminal, or with `--plain`, stallhound prints one line
 per finished connection and batch instead, with no cursor movement.
 Ctrl-C stops the run; whatever finished is assessed, and anything it cut
-short is dropped.
+short is dropped. A second Ctrl-C quits at once, without the final screen.
 
 ## Exit status
 
