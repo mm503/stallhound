@@ -51,7 +51,8 @@ Check flags:
   --plain          line output instead of the live view
   -v               show every connection and the traceroutes
 
-Exit status: 0 no fault found, 1 a fault was found, 2 an error.
+Exit status: 0 no fault found, 1 a fault was found, 2 an error or no batch
+finished, 130 stopped by Ctrl-C with no fault found.
 `
 
 func main() { os.Exit(run(os.Args[1:], os.Stdout, os.Stderr)) }
@@ -207,8 +208,20 @@ func cmdCheck(args []string, stdout, stderr io.Writer) int {
 		r.Sink = nil
 	}
 	ui.Final(stdout, rep, color, verbose)
-	if rep.Result.Fault() {
+	return exitCode(rep)
+}
+
+// exitCode is 1 when a fault was found, even in a run cut short; else 130
+// when Ctrl-C cut the run short; else 2 when no batch finished that could
+// be assessed; else 0.
+func exitCode(rep *runpkg.Report) int {
+	switch {
+	case rep.Result.Fault():
 		return 1
+	case rep.Interrupted:
+		return 130
+	case rep.Assessed == 0:
+		return 2
 	}
 	return 0
 }

@@ -166,6 +166,7 @@ func (r *Runner) Run(ctx context.Context, p Plan) *Report {
 	rep.Bytes = r.Env.Budget.Used()
 	rep.Elapsed = time.Since(start)
 	rep.Interrupted = ctx.Err() != nil
+	rep.Assessed = len(st.batches)
 	return rep
 }
 

@@ -44,6 +44,15 @@ per finished connection and batch instead, with no cursor movement.
 Ctrl-C stops the run; whatever finished is assessed, and anything it cut
 short is dropped.
 
+## Exit status
+
+| Code | When |
+| --- | --- |
+| 0 | No fault found |
+| 1 | A fault was found, even if Ctrl-C cut the run short |
+| 2 | A usage or configuration error, or no batch finished that could be assessed (every target skipped or refused); the final screen still says why |
+| 130 | Ctrl-C stopped the run and no fault was found |
+
 ## Reading the final screen
 
 The top lines are `Link` (the interface and whether it is Wi-Fi), `Config`

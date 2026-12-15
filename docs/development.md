@@ -61,7 +61,7 @@ Tests never probe public hosts.
 | `assess` | The motivating incident, the WAN-capture upgrade, the confidence cap, and one scenario for each of the patterns 2, 4, 6, 7, 8, 9, 10 and 11 and the shaper hint |
 | `run` | Plans, batches, follow-ups, refusals and Ctrl-C against loopback servers |
 | `ui` | The plain output and the final screen as golden files; the live view's rows, width and collapse |
-| `cmd/stallhound` | `check` end to end against loopback servers, with exit codes 0 and 1 |
+| `cmd/stallhound` | `check` end to end against loopback servers, with exit codes 0, 1 and 2 |
 
 Not covered by tests: the `plugins`, the `ndt7` probe, the traceroute, and
 the SSH-based WAN capture. Patterns 12 and 13 have no scenario test.
