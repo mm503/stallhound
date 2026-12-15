@@ -2,7 +2,7 @@ name: release
 
 # release-please keeps a release pull request up to date from the
 # conventional commits on main. Merging that pull request tags the version,
-# publishes the GitHub release and attaches the Linux binaries.
+# publishes the GitHub release and attaches the Linux and macOS binaries.
 #
 # If the binaries are missing from a release (for example release-please
 # created it but then failed), run this workflow by hand with the tag to
@@ -56,11 +56,11 @@ jobs:
         with:
           go-version-file: go.mod
       - run: go vet ./... && go test ./...
-      - name: Build static Linux binaries
+      - name: Build static binaries
         run: |
-          make linux VERSION="${TAG#v}"
-          cd dist && sha256sum stallhound-linux-* > SHA256SUMS
+          make dist VERSION="${TAG#v}"
+          cd dist && sha256sum stallhound-* > SHA256SUMS
       - name: Attach binaries to the release
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release upload "$TAG" dist/stallhound-linux-amd64 dist/stallhound-linux-arm64 dist/SHA256SUMS --clobber
+        run: gh release upload "$TAG" dist/stallhound-* dist/SHA256SUMS --clobber
