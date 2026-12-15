@@ -3,7 +3,9 @@ package evidence
 import (
 	"bytes"
 	"encoding/binary"
+	"errors"
 	"net/netip"
+	"strings"
 	"testing"
 	"time"
 
@@ -169,5 +171,25 @@ func TestDumpAll(t *testing.T) {
 	n, err := c.DumpAll(&buf)
 	if err != nil || n != 2 {
 		t.Fatalf("DumpAll = %d packets, %v; want 2", n, err)
+	}
+}
+
+// A read error that ends the capture is kept, so the run can say why a
+// capture is short.
+func TestCapturerKeepsReadError(t *testing.T) {
+	c := testCapturer()
+	c.mu.Lock()
+	c.running = true
+	c.mu.Unlock()
+	if c.Err() != nil {
+		t.Fatalf("Err = %v before any failure", c.Err())
+	}
+	c.stopped(errors.New("read /dev/bpf0: device not configured"))
+	if err := c.Err(); err == nil || !strings.Contains(err.Error(), "device not configured") || c.Running() {
+		t.Errorf("Err = %v, running %v; want the read error and the capture stopped", err, c.Running())
+	}
+	c.stopped(nil) // a capture that ends with its context is not an error
+	if c.Err() == nil {
+		t.Error("a later clean stop cleared the error")
 	}
 }

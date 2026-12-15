@@ -199,6 +199,7 @@ type Capturer struct {
 	bytes   int
 	tails   []*tail
 	running bool
+	err     error // the read error that ended the capture
 	Dropped uint64
 }
 
@@ -212,6 +213,24 @@ func (c *Capturer) Running() bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.running
+}
+
+// Err returns the read error that ended the capture early, or nil. When it
+// is set, the ring holds only the packets from before it.
+func (c *Capturer) Err() error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.err
+}
+
+// stopped marks the capture as ended, keeping the first read error.
+func (c *Capturer) stopped(err error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.running = false
+	if c.err == nil {
+		c.err = err
+	}
 }
 
 // Register marks a local port as a probe connection being dialled.

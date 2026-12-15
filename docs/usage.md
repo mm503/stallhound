@@ -122,7 +122,9 @@ Use `--no-followup` to skip them.
 stallhound captures its own probe traffic for the whole run, if it can: as
 root, or on Linux with `CAP_NET_RAW`, or on macOS when `/dev/bpf*` is
 readable (Wireshark's ChmodBPF does that). Without access the capture is
-skipped and the final screen says so.
+skipped and the final screen says so. If reading the interface fails
+partway, `Skipped` lists the capture with the error, and `--pcap` and the
+follow-ups have only the packets from before it.
 
 On its own, the capture is for you: `--pcap FILE` saves it. It also feeds
 one check in the verdict. With the `wan_capture` plugin, stallhound captures

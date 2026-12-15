@@ -43,12 +43,16 @@ func (c *Capturer) Start(ctx context.Context, iface string) error {
 	c.mu.Unlock()
 	go func() {
 		defer tp.Close()
-		defer func() { c.mu.Lock(); c.running = false; c.mu.Unlock() }()
+		var rerr error
+		defer func() { c.stopped(rerr) }()
 		for ctx.Err() == nil {
 			data, ci, err := tp.ZeroCopyReadPacketData()
 			if err != nil {
 				if errors.Is(err, afpacket.ErrTimeout) {
 					continue
+				}
+				if ctx.Err() == nil {
+					rerr = fmt.Errorf("reading AF_PACKET on %s: %w", iface, err)
 				}
 				return
 			}

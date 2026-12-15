@@ -438,11 +438,20 @@ func (r *Runner) optics(ctx context.Context, st *runState) (rx, low *float64) {
 	return rx, new(oc.LowThreshold)
 }
 
+// captureFailed lists, once, a capture that a read error ended early: what
+// it holds stops there.
+func (r *Runner) captureFailed(st *runState) {
+	if err := r.Cap.Err(); err != nil {
+		st.skipOnce("capture/err", "packet capture", fmt.Sprintf("stopped early: %v; it holds only the packets before that", err))
+	}
+}
+
 func (r *Runner) savePcap(st *runState) {
 	if r.Cap == nil {
 		st.skip("--pcap", r.CapErr)
 		return
 	}
+	r.captureFailed(st)
 	f, err := os.Create(r.Opts.Pcap)
 	if err != nil {
 		st.skip("--pcap", err.Error())

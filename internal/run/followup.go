@@ -152,6 +152,7 @@ func (r *Runner) followUp(ctx context.Context, st *runState, t *config.Target, c
 	capt := record.Capture{Target: t.Name, Edge: edge.String(), Trigger: "follow-up"}
 	var local evidence.GapStats
 	if r.Cap != nil {
+		r.captureFailed(st)
 		var buf bytes.Buffer
 		if _, err := r.Cap.DumpAll(&buf); err == nil {
 			if g, err := evidence.Gaps(bytes.NewReader(buf.Bytes()), edge, since); err == nil && g.Segments > 0 {
