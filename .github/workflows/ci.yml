@@ -1,9 +1,10 @@
 name: ci
 
-# Checks every pull request and every push to main. On the Linux runner the
-# Linux-only code (TCP_INFO sampler, packet capture) is compiled and tested
-# natively; the darwin vet keeps the stubs that macOS development relies on
-# building.
+# Checks every pull request and every push to main. The Linux runner compiles
+# and tests the Linux-only code (TCP_INFO sampler, packet capture) natively,
+# and the vet step keeps the darwin stubs that macOS development relies on
+# building. The macOS runner runs the suite natively, including the
+# TCP_CONNECTION_INFO sampler and the Don't Fragment ping.
 
 on:
   pull_request:
@@ -23,7 +24,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          fetch-depth: 0 # git describe for the version in make linux
+          fetch-depth: 0 # git describe for the version in make dist
       - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
@@ -35,11 +36,19 @@ jobs:
             echo "$out"
             exit 1
           fi
-      - name: vet (linux and darwin)
-        run: |
-          make vet
-          GOOS=darwin go vet ./...
+      - name: vet
+        run: make vet
       - name: test
         run: make test
-      - name: static linux binaries
-        run: make linux
+      - name: static binaries
+        run: make dist
+
+  macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - name: test
+        run: go test ./...
