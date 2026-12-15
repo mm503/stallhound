@@ -503,3 +503,17 @@ func (c *Config) Target(name string) *Target {
 	}
 	return nil
 }
+
+// NewURLTarget makes an ad-hoc http_parallel target in group "adhoc", with
+// the usual defaults, for a URL given on the command line.
+func (c *Config) NewURLTarget(name, url string) (Target, error) {
+	if !strings.HasPrefix(url, "http://") && !strings.HasPrefix(url, "https://") {
+		return Target{}, fmt.Errorf("%q is not an http or https URL", url)
+	}
+	t := Target{Name: name, Group: "adhoc", Kind: KindHTTPParallel, URL: url}
+	t.applyDefaults()
+	if !c.IPv6Enabled() {
+		t.Families = []string{"ipv4"}
+	}
+	return t, nil
+}
