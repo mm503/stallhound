@@ -134,7 +134,9 @@ func DetectPrivileges() Privileges {
 	var p Privileges
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
-	if _, err := ping(ctx, netip.MustParseAddr("127.0.0.1"), "ipv4", 8, 1, 10*time.Millisecond, time.Second, false); err != nil {
+	// The payload must be at least pro-bing's 24-byte minimum (timestamp and
+	// tracker); use the size the real small ping sends.
+	if _, err := ping(ctx, netip.MustParseAddr("127.0.0.1"), "ipv4", ICMPSmall, 1, 10*time.Millisecond, time.Second, false); err != nil {
 		p.ICMPWhy = err.Error()
 		if runtime.GOOS == "linux" {
 			p.ICMPWhy += " (run with sudo, or allow your group in net.ipv4.ping_group_range)"

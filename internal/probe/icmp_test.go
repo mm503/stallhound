@@ -34,3 +34,15 @@ func TestPingLoopback(t *testing.T) {
 		t.Errorf("loopback ping: %d sent, %d received; want 3, 3", st.sent, st.recv)
 	}
 }
+
+// Where this user can ping loopback, DetectPrivileges must say so. It once
+// pinged with an 8-byte payload, below pro-bing's 24-byte minimum, so it
+// reported ping as unavailable everywhere and every run skipped the pings.
+func TestDetectPrivilegesSeesWorkingPing(t *testing.T) {
+	if _, err := ping(context.Background(), netip.MustParseAddr("127.0.0.1"), "ipv4", ICMPSmall, 1, 10*time.Millisecond, time.Second, false); err != nil {
+		t.Skipf("ICMP not permitted for this user here: %v", err)
+	}
+	if p := DetectPrivileges(); !p.ICMP {
+		t.Fatalf("DetectPrivileges().ICMP = false (%s), but a loopback ping works", p.ICMPWhy)
+	}
+}
