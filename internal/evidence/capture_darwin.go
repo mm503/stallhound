@@ -62,7 +62,8 @@ func (c *Capturer) Start(ctx context.Context, iface string) error {
 	c.mu.Unlock()
 	go func() {
 		defer syscall.Close(fd)
-		defer func() { c.mu.Lock(); c.running = false; c.mu.Unlock() }()
+		var rerr error
+		defer func() { c.stopped(rerr) }()
 		buf := make([]byte, buflen)
 		hdrSize := int(unsafe.Sizeof(syscall.BpfHdr{}))
 		for ctx.Err() == nil {
@@ -70,6 +71,9 @@ func (c *Capturer) Start(ctx context.Context, iface string) error {
 			if err != nil {
 				if errors.Is(err, syscall.EINTR) || errors.Is(err, syscall.EAGAIN) {
 					continue
+				}
+				if ctx.Err() == nil {
+					rerr = fmt.Errorf("reading BPF on %s: %w", iface, err)
 				}
 				return
 			}
