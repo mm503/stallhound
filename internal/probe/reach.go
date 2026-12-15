@@ -9,8 +9,6 @@ import (
 	"sync"
 	"time"
 
-	probing "github.com/prometheus-community/pro-bing"
-
 	"github.com/mm503/stallhound/internal/config"
 	"github.com/mm503/stallhound/internal/record"
 )
@@ -72,7 +70,8 @@ type ICMPResult struct {
 
 // ICMPWindow pings the target for one window at both sizes, with Don't
 // Fragment set on the large one, sharing the target's packet rate between
-// the two.
+// the two. It stops early, with what it has, when ctx ends; echoes in flight
+// at that moment are not counted as lost.
 func (e *Env) ICMPWindow(ctx context.Context, t *config.Target, family string, window time.Duration) ([]ICMPResult, error) {
 	ips, err := e.DNS.Lookup(ctx, t.Addr, family)
 	if err != nil || len(ips) == 0 {
@@ -91,36 +90,30 @@ func (e *Env) ICMPWindow(ctx context.Context, t *config.Target, family string, w
 			if i == 1 {
 				time.Sleep(interval / 2) // interleave the two sizes
 			}
-			p := probing.New(ips[0].String())
-			p.SetIPAddr(&net.IPAddr{IP: ips[0].AsSlice()})
-			p.SetNetwork(ipNetwork(family))
-			p.SetPrivileged(true)
-			p.Interval, p.Count, p.Timeout = interval, count, window+2*time.Second
-			p.Size = size
-			if size == ICMPLarge {
-				if family == "ipv6" {
-					p.Size = 1452 // 1500 minus the 40-byte IPv6 and 8-byte ICMPv6 headers
-				}
-				p.SetDoNotFragment(true)
+			payload := size
+			if size == ICMPLarge && family == "ipv6" {
+				payload = 1452 // 1500 minus the 40-byte IPv6 and 8-byte ICMPv6 headers
 			}
-			p.RecordRtts = true
-			err := p.RunWithContext(ctx)
-			st := p.Statistics()
+			st, err := ping(ctx, ips[0], family, payload, count, interval, window+2*time.Second, size == ICMPLarge)
 			mu.Lock()
 			defer mu.Unlock()
-			if err != nil && st.PacketsSent == 0 {
+			if err != nil {
 				rerr = err
 				return
 			}
-			o := record.Obs{TS: time.Now(), Kind: record.ObsICMP, Target: t.Name,
-				Group: t.Group, Family: family, Size: size, Sent: st.PacketsSent, Recv: st.PacketsRecv}
-			if st.PacketsSent > 0 {
-				o.LossRatio = new(float64(st.PacketsSent-min(st.PacketsRecv, st.PacketsSent)) / float64(st.PacketsSent))
+			o := record.Obs{TS: time.Now(), Kind: record.ObsICMP, Target: t.Name, Group: t.Group,
+				Family: family, Size: size, Sent: st.sent, Recv: st.recv}
+			if st.sent > 0 {
+				o.LossRatio = new(float64(st.sent-min(st.recv, st.sent)) / float64(st.sent))
 			}
-			if st.PacketsRecv > 0 {
-				o.RTTMs = ms(st.AvgRtt)
+			if len(st.rtts) > 0 {
+				var sum time.Duration
+				for _, r := range st.rtts {
+					sum += r
+				}
+				o.RTTMs = ms(sum / time.Duration(len(st.rtts)))
 			}
-			out = append(out, ICMPResult{o, st.Rtts})
+			out = append(out, ICMPResult{o, st.rtts})
 		})
 	}
 	wg.Wait()
