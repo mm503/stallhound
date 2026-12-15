@@ -102,7 +102,7 @@ func Assess(r Run, th config.Classify) Result {
 			if v.Confidence == High {
 				v.Confidence = Medium
 			}
-			v.Evidence = append(v.Evidence, "seen in one batch only; run again with --repeat to confirm")
+			v.Evidence = append(v.Evidence, "not repeated on the same target; run again with --repeat to confirm")
 		}
 	}
 	if len(res.Verdicts) == 0 {

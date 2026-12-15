@@ -256,8 +256,12 @@ func TestTwoTargetsOneBadEachIsNotARepeat(t *testing.T) {
 		round{"debian-fastly", "fastly", "ipv4", "151.101.2.132", 0, sim.Flows(8, 1, sim.Stuck)},
 		control), th)
 	v := expect(t, res, 1, assess.SegISPOrInterconnect, assess.Medium)
-	if !strings.Contains(strings.Join(v.Evidence, "\n"), "--repeat") {
+	ev := strings.Join(v.Evidence, "\n")
+	if !strings.Contains(ev, "not repeated on the same target; run again with --repeat to confirm") {
 		t.Errorf("evidence does not point at --repeat: %v", v.Evidence)
+	}
+	if strings.Contains(ev, "one batch only") {
+		t.Errorf("evidence says one batch, but two targets had a bad batch each: %v", v.Evidence)
 	}
 }
 

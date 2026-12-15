@@ -18,7 +18,7 @@ Because   12.5% of 8 connections to fastly were stalled, crawling, lossy or fail
           the bad connections averaged an out-of-order ratio of 29.4%
           the control targets on other networks were clean in the same run
           ICMP was clean: 0.0% loss at 56 bytes
-          seen in one batch only; run again with --repeat to confirm
+          not repeated on the same target; run again with --repeat to confirm
 
 Next      stallhound check --repeat 10 debian-fastly
 Moved     1.9 GB in 41 s
