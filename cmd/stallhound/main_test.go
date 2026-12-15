@@ -81,12 +81,24 @@ func TestCheckFault(t *testing.T) {
 }
 
 func TestUsageErrors(t *testing.T) {
-	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
-	t.Setenv("SUDO_USER", "")
-	for _, args := range [][]string{{"check", "-n", "64"}, {"check", "--repeat", "2", "--every", "1s"}, {"bogus-command-or-target"}} {
+	// A loopback config, so an option that slips past validation probes
+	// nothing public.
+	missing := httptest.NewServer(http.NotFoundHandler())
+	t.Cleanup(missing.Close)
+	cfg := writeConfig(t, missing.URL, missing.URL)
+	for _, args := range [][]string{
+		{"check", "-n", "64"},
+		{"check", "-n", "-1"},
+		{"check", "--repeat", "-1"},
+		{"check", "--repeat", "2", "--every", "1s"},
+		{"bogus-command-or-target"},
+	} {
 		var out, errb bytes.Buffer
-		if code := run(args, &out, &errb); code != 2 {
+		if code := run(append(args, "--config", cfg, "--plain"), &out, &errb); code != 2 {
 			t.Errorf("%v: exit %d, want 2", args, code)
+		}
+		if strings.Contains(out.String(), "== ") {
+			t.Errorf("%v: a check ran:\n%s", args, out.String())
 		}
 	}
 }
