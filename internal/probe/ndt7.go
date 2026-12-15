@@ -35,7 +35,7 @@ func (e *Env) RunNDT7(ctx context.Context, t *config.Target) ([]*record.Conn, *r
 
 	run := func(dir string, start func(context.Context) (<-chan spec.Measurement, error)) *record.Conn {
 		rec := &record.Conn{TS: now, Probe: config.KindNDT7, Batch: batch, Target: t.Name,
-			Group: t.Group, Family: family, Direction: dir, Class: record.ClassOK, WANLoad: e.WANLoad()}
+			Group: t.Group, Family: family, Direction: dir, Class: record.ClassOK}
 		t0 := time.Now()
 		ch, err := start(ctx)
 		if err != nil {

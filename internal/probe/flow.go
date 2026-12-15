@@ -68,7 +68,7 @@ func (e *Env) RunFlow(ctx context.Context, s FlowSpec) *FlowResult {
 		ts = start
 	}
 	rec := &record.Conn{TS: ts, Probe: s.Probe, Batch: s.Batch, Target: s.Target.Name,
-		Group: s.Target.Group, Family: s.Family, Direction: dir, Retest: s.Retest, WANLoad: e.WANLoad()}
+		Group: s.Target.Group, Family: s.Family, Direction: dir, Retest: s.Retest}
 	res := &FlowResult{Rec: rec}
 
 	ctx, cancel := context.WithTimeout(ctx, s.Timeout)
