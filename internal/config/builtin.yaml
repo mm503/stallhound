@@ -1,0 +1,21 @@
+# Built-in targets. A config file replaces any of them by giving a target
+# the same name, and turns them all off with builtin_targets: false.
+targets:
+  # Fastly: where the motivating stalls happened.
+  - {name: debian-fastly, group: fastly, kind: http_parallel, url: "https://deb.debian.org/debian/dists/trixie/main/Contents-amd64.gz"}
+  # Cloudflare.
+  - {name: cloudflare-down, group: cloudflare, kind: http_parallel, url: "https://speed.cloudflare.com/__down?bytes=20971520"}
+  - {name: cloudflare-up, group: cloudflare, kind: upload, url: "https://speed.cloudflare.com/__up", size: 20MiB}
+  # Controls: servers that are not on a content network.
+  - {name: leaseweb-dal, group: control, kind: http_parallel, url: "http://speedtest.dal13.us.leaseweb.net/1000mb.bin"}
+  - {name: clouvider-dal, group: control, kind: http_parallel, url: "https://dal.speedtest.clouvider.net/1g.bin"}
+  - {name: hetzner-ash, group: control, kind: http_parallel, url: "https://ash-speed.hetzner.com/1GB.bin"}
+  # Runs only with --long.
+  - {name: leaseweb-long, group: control, kind: http_long, url: "http://speedtest.dal13.us.leaseweb.net/10000mb.bin", families: [ipv4]}
+  # Reachability.
+  - {name: github-ssh, kind: tcp_connect, addr: "github.com:22"}
+  - {name: ghcr-tls, kind: tcp_connect, addr: "ghcr.io:443"}
+  - {name: icmp-cloudflare, group: cloudflare, kind: icmp, addr: 1.1.1.1, families: [ipv4]}
+  - {name: icmp-github, group: fastly, kind: icmp, addr: 185.199.109.154, families: [ipv4]}
+  # Runs only with --ndt7.
+  - {name: mlab, kind: ndt7}

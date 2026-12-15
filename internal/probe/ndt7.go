@@ -34,7 +34,7 @@ func (e *Env) RunNDT7(ctx context.Context, t *config.Target) ([]*record.Conn, *r
 	nd := &record.NDT{}
 
 	run := func(dir string, start func(context.Context) (<-chan spec.Measurement, error)) *record.Conn {
-		rec := &record.Conn{TS: now, Host: e.Cfg.HostLabel, Probe: config.KindNDT7, Batch: batch, Target: t.Name,
+		rec := &record.Conn{TS: now, Probe: config.KindNDT7, Batch: batch, Target: t.Name,
 			Group: t.Group, Family: family, Direction: dir, Class: record.ClassOK, WANLoad: e.WANLoad()}
 		t0 := time.Now()
 		ch, err := start(ctx)
@@ -84,6 +84,6 @@ func (e *Env) RunNDT7(ctx context.Context, t *config.Target) ([]*record.Conn, *r
 	}
 	down := run("download", client.StartDownload)
 	up := run("upload", client.StartUpload)
-	obs := &record.Obs{TS: now, Host: e.Cfg.HostLabel, Kind: record.ObsNDT, Target: t.Name, Group: t.Group, NDT: nd}
+	obs := &record.Obs{TS: now, Kind: record.ObsNDT, Target: t.Name, Group: t.Group, NDT: nd}
 	return []*record.Conn{down, up}, obs
 }

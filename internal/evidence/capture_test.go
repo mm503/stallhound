@@ -132,7 +132,7 @@ func TestRingWindow(t *testing.T) {
 	if c.bytes > 3*chunkSize || len(c.chunks) > 3 {
 		t.Errorf("ring holds %d bytes in %d chunks, over its cap", c.bytes, len(c.chunks))
 	}
-	c.ingest(t0.Add(10*time.Minute), len(f), f[:128])
+	c.ingest(t0.Add(30*time.Minute), len(f), f[:128]) // well past the 15-minute window
 	if len(c.chunks) != 1 {
 		t.Errorf("packets older than the window were kept: %d chunks", len(c.chunks))
 	}

@@ -42,7 +42,7 @@ func (e *Env) FollowUps(ctx context.Context, s FollowUpSpec) ([]record.Retest, [
 		batches []*Batch
 	)
 	run := func(kind, fam string, o BatchOpts, note string) {
-		if ctx.Err() != nil || e.Budget.BackedOff(t.Name) {
+		if ctx.Err() != nil || refusedTarget(e, t.Name) {
 			return
 		}
 		o.Retest = kind
@@ -103,3 +103,5 @@ func summarizeRetest(kind string, t *config.Target, edge netip.Addr, fam string,
 	}
 	return r
 }
+
+func refusedTarget(e *Env, name string) bool { _, ok := e.Budget.Refused(name); return ok }

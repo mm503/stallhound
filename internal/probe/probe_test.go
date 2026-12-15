@@ -21,12 +21,11 @@ import (
 
 func testEnv(t *testing.T, targets string) *Env {
 	t.Helper()
-	cfg, err := config.Parse([]byte("data_dir: " + t.TempDir() + "\nasn_lookup: off\nhost_label: test\ntargets:\n" + targets))
+	cfg, err := config.Parse([]byte("asn_lookup: off\nbuiltin_targets: false\ntargets:\n" + targets))
 	if err != nil {
 		t.Fatal(err)
 	}
 	e := NewEnv(cfg, "test", slog.New(slog.NewTextHandler(io.Discard, nil)))
-	e.Budget = NewBudget(cfg)
 	return e
 }
 
@@ -158,10 +157,8 @@ func TestFailureKinds(t *testing.T) {
 	if b.Refused != http.StatusTooManyRequests {
 		t.Errorf("429: batch Refused = %d, want 429 so it is kept out of diagnosis", b.Refused)
 	}
-	if ok, why := e.Budget.HeavyAllowed("limited"); ok {
-		t.Error("a 429 must back the target off for an hour")
-	} else if why == "" {
-		t.Error("no reason given")
+	if code, ok := e.Budget.Refused("limited"); !ok || code != http.StatusTooManyRequests {
+		t.Errorf("a 429 must mark the target refused for the run: %d, %v", code, ok)
 	}
 	if c := e.RunConnect(ctx, e.Cfg.Target("dead"), "ipv4"); c.Class != record.ClassFailed || c.ErrKind != record.ErrConnect {
 		t.Errorf("refused connect: class %s kind %s", c.Class, c.ErrKind)
@@ -289,27 +286,18 @@ func TestUpload(t *testing.T) {
 }
 
 func TestBudget(t *testing.T) {
-	cfg, _ := config.Parse([]byte("data_dir: " + t.TempDir() + "\nbudget: {daily_bytes: 1MiB, quiet_hours: \"19:00-22:00\"}\ntargets: [{name: a, kind: icmp, addr: 1.1.1.1}]"))
-	b := NewBudget(cfg)
-	now := time.Date(2026, 12, 11, 12, 0, 0, 0, time.Local)
-	b.now = func() time.Time { return now }
-	if ok, _ := b.HeavyAllowed("a"); !ok {
-		t.Fatal("fresh budget refused a probe")
+	b := NewBudget()
+	b.Add(3)
+	b.Add(4)
+	if b.Used() != 7 {
+		t.Errorf("used = %d, want 7", b.Used())
 	}
-	b.Add(2 << 20)
-	if ok, why := b.HeavyAllowed("a"); ok || why != "daily budget reached" {
-		t.Errorf("over budget: allowed=%v reason=%q", ok, why)
+	if _, ok := b.Refused("a"); ok {
+		t.Fatal("fresh budget has a refusal")
 	}
-	b.Save()
-	if b2 := NewBudget(cfg); b2.day != "" && b2.day != time.Now().Format("2006-01-02") {
-		t.Errorf("restored usage from another day: %q", b2.day)
-	}
-	now = now.Add(24 * time.Hour)
-	if b.Exhausted() {
-		t.Error("budget did not reset at midnight")
-	}
-	now = time.Date(2026, 12, 12, 20, 0, 0, 0, time.Local)
-	if ok, why := b.HeavyAllowed("a"); ok || why != "quiet hours" {
-		t.Errorf("quiet hours: allowed=%v reason=%q", ok, why)
+	b.Refuse("a", 429)
+	b.Refuse("a", 403)
+	if code, ok := b.Refused("a"); !ok || code != 429 {
+		t.Errorf("refused = %d, %v; want 429, true", code, ok)
 	}
 }

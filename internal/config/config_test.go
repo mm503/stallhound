@@ -16,11 +16,11 @@ func TestExampleConfig(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if c.Budget.DailyBytes != 30*GiB || c.Sampling.TCPInfoInterval.D() != 100*time.Millisecond {
-		t.Errorf("budget = %d, interval = %s", c.Budget.DailyBytes, c.Sampling.TCPInfoInterval.D())
+	if c.Sampling.TCPInfoInterval.D() != 100*time.Millisecond {
+		t.Errorf("interval = %s", c.Sampling.TCPInfoInterval.D())
 	}
 	d := c.Target("debian-fastly")
-	if d == nil || d.Flows != 8 || d.Range != 20*MiB || d.Every.D() != 15*time.Minute || d.Timeout.D() != 15*time.Second {
+	if d == nil || d.Flows != 8 || d.Range != 20*MiB || d.Timeout.D() != 15*time.Second {
 		t.Errorf("http_parallel defaults not applied: %+v", d)
 	}
 	for _, tg := range c.Targets {
@@ -35,6 +35,7 @@ func TestExampleConfig(t *testing.T) {
 
 func TestIPv6Switch(t *testing.T) {
 	const targets = `
+builtin_targets: false
 targets:
   - {name: both, kind: http_parallel, url: "https://example.com/f"}
   - {name: v4, kind: icmp, addr: 1.1.1.1, families: [ipv4]}
@@ -77,33 +78,26 @@ func TestParseSize(t *testing.T) {
 }
 
 func TestRateLimitRefusal(t *testing.T) {
-	c, err := Parse([]byte(`
-targets:
-  - {name: fast-ping, kind: icmp, addr: 1.1.1.1, rate: 50}
-  - {name: syn-burst, kind: tcp_connect, addr: "github.com:22", every: 1s}
-  - {name: wide, kind: http_parallel, url: "https://example.com/f", flows: 64}
-  - {name: fine, kind: http_parallel, url: "https://example.com/f"}
-`))
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, name := range []string{"fast-ping", "syn-burst", "wide"} {
-		if c.Target(name).RateLimitViolation() == "" {
-			t.Errorf("%s should be refused", name)
+	for name, y := range map[string]string{
+		"fast-ping": `targets: [{name: fast-ping, kind: icmp, addr: 1.1.1.1, rate: 50}]`,
+		"wide":      `targets: [{name: wide, kind: http_parallel, url: "https://example.com/f", flows: 64}]`,
+	} {
+		if _, err := Parse([]byte(y)); err == nil || !strings.Contains(err.Error(), "exceeds") {
+			t.Errorf("%s: err = %v, want a rate-limit refusal", name, err)
 		}
 	}
-	if v := c.Target("fine").RateLimitViolation(); v != "" {
-		t.Errorf("fine refused: %s", v)
+	if _, err := Parse([]byte(`targets: [{name: fine, kind: http_parallel, url: "https://example.com/f"}]`)); err != nil {
+		t.Errorf("fine refused: %v", err)
 	}
 }
 
 func TestRejectsBadConfig(t *testing.T) {
 	for name, y := range map[string]string{
-		"no targets":    "host_label: x",
+		"no targets":    "builtin_targets: false",
 		"unknown field": "targets: [{name: a, kind: icmp, addr: 1.1.1.1}]\nbogus: 1",
 		"unknown kind":  "targets: [{name: a, kind: smtp}]",
 		"duplicate":     "targets: [{name: a, kind: icmp, addr: 1.1.1.1}, {name: a, kind: icmp, addr: 1.0.0.1}]",
-		"quiet hours":   "budget: {quiet_hours: evening}\ntargets: [{name: a, kind: icmp, addr: 1.1.1.1}]",
+		"agent key":     "listen: \":9799\"",
 	} {
 		if _, err := Parse([]byte(y)); err == nil {
 			t.Errorf("%s: accepted", name)

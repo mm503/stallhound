@@ -169,7 +169,7 @@ func (e *Env) prepare(ctx context.Context, t *config.Target, family string) (*pr
 // connection, so an outage of DNS or the token endpoint is still visible.
 func (e *Env) failedBatch(t *config.Target, family, probeName, retest string, err error) *Batch {
 	now := time.Now()
-	c := &record.Conn{TS: now, Host: e.Cfg.HostLabel, Probe: probeName, Batch: e.NewBatchID(), Target: t.Name,
+	c := &record.Conn{TS: now, Probe: probeName, Batch: e.NewBatchID(), Target: t.Name,
 		Group: t.Group, Family: family, Direction: "download", ErrKind: record.ErrConnect, Err: err.Error(),
 		Retest: retest, WANLoad: e.WANLoad()}
 	if t.Kind == config.KindUpload {
@@ -192,8 +192,8 @@ func backOffStatus(code int) bool {
 }
 
 func (e *Env) backOff(t *config.Target, code int) {
-	e.Budget.BackOff(t.Name, time.Hour)
-	e.Log.Warn("target asked us to back off; pausing it for 1h", "target", t.Name, "status", code)
+	e.Budget.Refuse(t.Name, code)
+	e.Log.Warn("target refused the probe; skipping it for the rest of this run", "target", t.Name, "status", code)
 }
 
 // finish records a batch's connections and classifies them. concurrent says
