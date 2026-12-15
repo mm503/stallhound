@@ -42,7 +42,11 @@ func golden(t *testing.T, name string, got string) {
 
 func batch(seq int, target, group, edge string, flows ...sim.Flow) *probe.Batch {
 	conns := sim.Batch(seq, sim.Start, target, group, "ipv4", edge, flows...)
-	return &probe.Batch{ID: conns[0].Batch, Family: "ipv4", Conns: conns,
+	var total float64
+	for _, c := range conns {
+		total += c.GoodputMbps
+	}
+	return &probe.Batch{ID: conns[0].Batch, Family: "ipv4", Conns: conns, TotalMbps: total,
 		Stats:  classify.Batch(conns, config.Default().Classify),
 		Target: &config.Target{Name: target, Group: group, Kind: config.KindHTTPParallel}}
 }
@@ -73,6 +77,7 @@ func report(fault bool) *run.Report {
 	rep.Result = assess.Assess(assess.Run{Batches: ab,
 		Pings: []assess.Ping{{Target: "icmp-github", Size: 56, Loss: 0, RTTMs: new(4.1)}}}, config.Default().Classify)
 	if fault {
+		rep.LineMbps = bs[1].TotalMbps // estimated from the run
 		rep.Retests = []record.Retest{{Kind: record.RetestFixedPort, Group: "fastly", LocalPort: 50123, Total: 5, Bad: 3}}
 		rep.Next = []string{"stallhound check --repeat 10 debian-fastly"}
 	}
@@ -89,6 +94,34 @@ func TestFinalClean(t *testing.T) {
 	var buf bytes.Buffer
 	Final(&buf, report(false), false, false)
 	golden(t, "final_clean", buf.String())
+}
+
+func TestFinalLine(t *testing.T) {
+	for _, tc := range []struct {
+		mbps       float64
+		configured bool
+		want       string
+	}{
+		{2000, true, "Line      2.00 Gbps, from your config\n"},
+		{1890, false, "Line      about 1.89 Gbps, the fastest download in this run; set context.wan_capacity_mbps to give your real line speed\n"},
+		{0, false, "Line      unknown: set context.wan_capacity_mbps, or packets a batch loses by filling your line count against the path\n"},
+	} {
+		rep := report(false)
+		rep.LineMbps, rep.LineConfigured = tc.mbps, tc.configured
+		var buf bytes.Buffer
+		Final(&buf, rep, false, false)
+		if !strings.Contains(buf.String(), tc.want) {
+			t.Errorf("line %v/%v: want %q in\n%s", tc.mbps, tc.configured, tc.want, buf.String())
+		}
+	}
+}
+
+func TestRate(t *testing.T) {
+	for in, want := range map[float64]string{1613: "1.61 Gbps", 201.6: "202 Mbps", 28: "28.0 Mbps", 0.8: "0.8 Mbps"} {
+		if got := rate(in); got != want {
+			t.Errorf("rate(%v) = %q, want %q", in, got, want)
+		}
+	}
 }
 
 func TestPlain(t *testing.T) {
@@ -118,7 +151,7 @@ func TestLiveRow(t *testing.T) {
 	f := &liveFlow{index: 2, remote: "104.16.248.249:443", want: 20 << 20, dialStart: now.Add(-10 * time.Second),
 		src: fakeSource{rx: 1 << 20, s: s}, lastRx: 1 << 20, lastGrow: now.Add(-3200 * time.Millisecond)}
 	got := row(f, now, 100, palette{})
-	for _, want := range []string{"#3", "104.16.248.249:443", "0.1 MB/s", "ooo 29.0%", "rtt   4 ms", "stalled 3.2s"} {
+	for _, want := range []string{"#3", "104.16.248.249:443", "0.8 Mbps", "ooo 29.0%", "rtt   4 ms", "stalled 3.2s"} {
 		if !strings.Contains(got, want) {
 			t.Errorf("row %q lacks %q", got, want)
 		}
@@ -307,13 +340,13 @@ func TestRefusedBatchShowsNoMedian(t *testing.T) {
 	var buf bytes.Buffer
 	Final(&buf, rep, false, false)
 	for _, line := range strings.Split(buf.String(), "\n") {
-		if strings.HasPrefix(line, "debian-fastly") && strings.Contains(line, "MB/s") {
+		if strings.HasPrefix(line, "debian-fastly") && strings.Contains(line, "bps") {
 			t.Errorf("refused row shows a median: %q", line)
 		}
 	}
 	buf.Reset()
 	NewPlain(&buf).Event(run.BatchDone{Batch: rep.Batches[0]})
-	if !strings.Contains(buf.String(), "median -  refused") {
+	if !strings.Contains(buf.String(), "total -  per conn -  refused") {
 		t.Errorf("plain batch line shows a median: %q", buf.String())
 	}
 }

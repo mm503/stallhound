@@ -259,9 +259,9 @@ func row(f *liveFlow, now time.Time, width int, pal palette) string {
 	if !f.finished.IsZero() {
 		end = f.finished
 	}
-	rate := 0.0
+	mbps := 0.0
 	if s := end.Sub(f.dialStart).Seconds(); s > 0 {
-		rate = float64(got) * 8 / s / 1e6
+		mbps = float64(got) * 8 / s / 1e6
 	}
 	frac := 0.0
 	if f.want > 0 {
@@ -276,7 +276,7 @@ func row(f *liveFlow, now time.Time, width int, pal palette) string {
 			rtt = fmt.Sprintf("%3.0f ms", float64(v)/1000)
 		}
 	}
-	line := fmt.Sprintf("  #%-2d %-24s %s %10s  ooo %s  rtt %s", f.index+1, f.remote, bar(frac, barWidth), mbs(rate), ooo, rtt)
+	line := fmt.Sprintf("  #%-2d %-24s %s %10s  ooo %s  rtt %s", f.index+1, f.remote, bar(frac, barWidth), rate(mbps), ooo, rtt)
 	stalled := ""
 	if d := now.Sub(f.lastGrow); d >= stallAfter && !complete {
 		stalled = fmt.Sprintf("  stalled %.1fs", d.Seconds())

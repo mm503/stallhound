@@ -44,6 +44,11 @@ type FlowResult struct {
 	Rec    *record.Conn
 	Series []tcpinfo.Sample
 	Status int
+	// Start is when the connection was dialled: the zero point of Series.
+	// XferStart is when the transfer began (the first response byte for a
+	// download) and End when the flow finished. All are zero when no
+	// connection opened.
+	Start, XferStart, End time.Time
 }
 
 type zeroReader struct{ n atomic.Int64 }
@@ -213,7 +218,7 @@ func (e *Env) RunFlow(ctx context.Context, s FlowSpec) *FlowResult {
 		return res
 	}
 	conn.WaitClosed(500 * time.Millisecond)
-	res.Series = conn.Series()
+	res.Series, res.Start = conn.Series(), conn.DialStart
 	m := tcpinfo.Derive(res.Series, s.Upload > 0)
 
 	rec.Local = conn.LocalAddr().String()
@@ -233,6 +238,7 @@ func (e *Env) RunFlow(ctx context.Context, s FlowSpec) *FlowResult {
 		}
 	}
 	rec.Bytes = bodyBytes
+	res.XferStart, res.End = xferStart, end
 	if s.Upload > 0 {
 		rec.Bytes = min(zr.n.Load(), s.Upload)
 		if _, ok := lastField(res.Series, tcpinfo.BytesAcked); ok {

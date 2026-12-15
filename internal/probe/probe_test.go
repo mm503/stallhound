@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"math"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -246,16 +247,42 @@ func TestSelfLoad(t *testing.T) {
 		t.Errorf("capacity unknown, yet self-load = %v", *c.SelfLoad)
 	}
 
+	if b.TotalMbps <= 0 {
+		t.Fatalf("batch total = %.1f Mbps, want the measured combined rate", b.TotalMbps)
+	}
+
 	e.WANCapacityMbps = 1000
 	b = e.RunParallel(context.Background(), tgt, "ipv4", BatchOpts{})
-	var agg float64
 	for _, c := range b.Conns {
-		agg += c.GoodputMbps
-	}
-	for _, c := range b.Conns {
-		if c.SelfLoad == nil || *c.SelfLoad != agg/1000 {
-			t.Fatalf("self-load = %v, want the summed goodput %.1f Mbps over 1000 Mbps", c.SelfLoad, agg)
+		if c.SelfLoad == nil || *c.SelfLoad != b.TotalMbps/1000 {
+			t.Fatalf("self-load = %v, want the batch total %.1f Mbps over 1000 Mbps", c.SelfLoad, b.TotalMbps)
 		}
+	}
+
+	// No capacity configured: the fastest other target stands in for it.
+	e.WANCapacityMbps = 0
+	e.DownLine = LineEstimate{"local": 1, "other": 2000}
+	b = e.RunParallel(context.Background(), tgt, "ipv4", BatchOpts{})
+	if c := b.Conns[0]; c.SelfLoad == nil || *c.SelfLoad != b.TotalMbps/2000 {
+		t.Errorf("self-load = %v, want the batch total %.1f Mbps over the other target's 2000 Mbps", c.SelfLoad, b.TotalMbps)
+	}
+	e.DownLine = LineEstimate{"local": 1}
+	b = e.RunParallel(context.Background(), tgt, "ipv4", BatchOpts{})
+	if c := b.Conns[0]; c.SelfLoad != nil {
+		t.Errorf("only the target's own batches were seen, yet self-load = %v", *c.SelfLoad)
+	}
+}
+
+func TestLineEstimateIgnoresTheTargetItself(t *testing.T) {
+	l := LineEstimate{"a": 1900, "b": 1600, "c": 200}
+	if got := l.For("a"); got != 1600 {
+		t.Errorf("for a: %v, want 1600, the fastest other target", got)
+	}
+	if got := l.For("b"); got != 1900 {
+		t.Errorf("for b: %v, want 1900", got)
+	}
+	if got := (LineEstimate{"a": 1900}).For("a"); got != 0 {
+		t.Errorf("only a itself: %v, want 0 (unknown)", got)
 	}
 }
 
@@ -299,5 +326,36 @@ func TestBudget(t *testing.T) {
 	b.Refuse("a", 403)
 	if code, ok := b.Refused("a"); !ok || code != 429 {
 		t.Errorf("refused = %d, %v; want 429, true", code, ok)
+	}
+}
+
+func TestSpanMbpsUsesExactTransferTimes(t *testing.T) {
+	t0 := time.Unix(100, 0)
+	flow := func(startMs, endMs int, bytes int64) *FlowResult {
+		return &FlowResult{Rec: &record.Conn{Bytes: bytes},
+			XferStart: t0.Add(time.Duration(startMs) * time.Millisecond), End: t0.Add(time.Duration(endMs) * time.Millisecond)}
+	}
+	// Four flows of 5 MB moving together for 100-120 ms: 20 MB in 120 ms.
+	rs := []*FlowResult{flow(0, 100, 5e6), flow(5, 110, 5e6), flow(10, 120, 5e6), flow(2, 105, 5e6)}
+	got, span := spanMbps(rs)
+	if span != 120*time.Millisecond || math.Abs(got-20e6*8/0.12/1e6) > 1e-6 {
+		t.Errorf("span %v, rate %.1f Mbps; want 120 ms and %.1f", span, got, 20e6*8/0.12/1e6)
+	}
+	// A flow that never started a transfer is left out.
+	rs = append(rs, &FlowResult{Rec: &record.Conn{}})
+	if _, span := spanMbps(rs); span != 120*time.Millisecond {
+		t.Errorf("span %v with an empty flow, want 120 ms", span)
+	}
+	// Flows that barely overlapped: the line carried at least the fastest
+	// one while it ran, more than the average over the whole span.
+	stagger := []*FlowResult{flow(0, 80, 5e6), flow(150, 230, 5e6), flow(300, 380, 5e6)}
+	for _, r := range stagger {
+		r.Rec.GoodputMbps = 500
+	}
+	if got, _ := spanMbps(stagger); got != 500 {
+		t.Errorf("staggered flows: %.1f Mbps, want the fastest flow's 500", got)
+	}
+	if _, span := spanMbps([]*FlowResult{{Rec: &record.Conn{}}}); span != 0 {
+		t.Errorf("no transfer, span %v; want 0", span)
 	}
 }

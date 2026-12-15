@@ -25,6 +25,14 @@ func Final(w io.Writer, rep *run.Report, color, verbose bool) {
 		}
 		fmt.Fprintln(w, line)
 	}
+	switch {
+	case rep.LineConfigured:
+		fmt.Fprintf(w, "Line      %s, from your config\n", rate(rep.LineMbps))
+	case rep.LineMbps > 0:
+		fmt.Fprintf(w, "Line      about %s, the fastest download in this run; set context.wan_capacity_mbps to give your real line speed\n", rate(rep.LineMbps))
+	case len(rep.Batches) > 0:
+		fmt.Fprintln(w, "Line      unknown: set context.wan_capacity_mbps, or packets a batch loses by filling your line count against the path")
+	}
 	if rep.ConfigPath != "" {
 		fmt.Fprintf(w, "Config    %s\n", rep.ConfigPath)
 	}
@@ -37,7 +45,7 @@ func Final(w io.Writer, rep *run.Report, color, verbose bool) {
 
 	fmt.Fprintln(w)
 	tw := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
-	fmt.Fprintln(tw, "TARGET\tFAM\tCONNS\tMEDIAN\tBAD\tWORST")
+	fmt.Fprintln(tw, "TARGET\tFAM\tCONNS\tTOTAL\tPER CONN\tBAD\tWORST")
 	finished := 0 // batches that say something about the path
 	for _, b := range rep.Batches {
 		if len(b.Conns) > 0 && b.Conns[0].Retest != "" {
@@ -49,8 +57,8 @@ func Final(w io.Writer, rep *run.Report, color, verbose bool) {
 		if b.Refused != 0 {
 			// The target turned some of the batch away; its connections say
 			// nothing about the path, so do not count them as bad.
-			fmt.Fprintf(tw, "%s\t%s\t%d\t%s\t%s\t\n", b.Target.Name, famName(b.Family), len(b.Conns),
-				"-", fmt.Sprintf("refused (HTTP %d)", b.Refused))
+			fmt.Fprintf(tw, "%s\t%s\t%d\t%s\t%s\t%s\t\n", b.Target.Name, famName(b.Family), len(b.Conns),
+				"-", "-", fmt.Sprintf("refused (HTTP %d)", b.Refused))
 			continue
 		}
 		bad, classes, worst := 0, map[string]bool{}, -1
@@ -75,8 +83,8 @@ func Final(w io.Writer, rep *run.Report, color, verbose bool) {
 			worstText = fmt.Sprintf("#%d %s", worst+1, connDetail(b.Conns[worst]))
 		}
 		if verbose || bad > 0 || b.Target.Kind != config.KindTCPConnect {
-			fmt.Fprintf(tw, "%s\t%s\t%d\t%s\t%s\t%s\n", b.Target.Name, famName(b.Family), len(b.Conns),
-				mbs(b.Stats.MedianMbps), badText, worstText)
+			fmt.Fprintf(tw, "%s\t%s\t%d\t%s\t%s\t%s\t%s\n", b.Target.Name, famName(b.Family), len(b.Conns),
+				totalText(b), medianText(b), badText, worstText)
 		}
 	}
 	tw.Flush()

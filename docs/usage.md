@@ -23,12 +23,14 @@ While a batch runs, each connection has one row:
 
 ```text
 debian-fastly  IPv4
-  #1 151.101.2.132:443      ████████████████████░░░░   92.1 MB/s  ooo  0.0%  rtt   4 ms
-  #3 151.101.2.132:443      █░░░░░░░░░░░░░░░░░░░░░░░    0.3 MB/s  ooo 29.0%  rtt   4 ms  stalled 3.2s
+  #1 151.101.2.132:443      ████████████████████░░░░    737 Mbps  ooo  0.0%  rtt   4 ms
+  #3 151.101.2.132:443      █░░░░░░░░░░░░░░░░░░░░░░░    2.4 Mbps  ooo 29.0%  rtt   4 ms  stalled 3.2s
 ```
 
 - The bar is progress toward `--size`.
-- `MB/s` is the average rate since the connection opened.
+- The rate is this one connection's average since it opened, in megabits
+  per second like your line's speed. The batch runs 8 connections at once,
+  so each gets a share of the line.
 - `ooo` is the share of data that arrived out of order. A healthy
   connection is near 0%.
 - `rtt` is the connection's round-trip time as the kernel measures it.
@@ -36,8 +38,10 @@ debian-fastly  IPv4
 
 When the batch finishes, its rows collapse to one line, coloured by its
 worst connection: red for stalled, crawling, failed or reset connections,
-yellow for lossy or slow ones. The line also shows the ping loss and latency
-measured alongside the batch.
+yellow for lossy or slow ones. The line shows the batch's `total`, the
+connections' combined rate at their peak, which is the number to compare
+with your line's speed, and `per conn`, the median connection's rate. It
+also shows the ping loss and latency measured alongside the batch.
 
 When stdout is not a terminal, or with `--plain`, stallhound prints one line
 per finished connection and batch instead, with no cursor movement.
@@ -55,7 +59,10 @@ short is dropped. A second Ctrl-C quits at once, without the final screen.
 
 ## Reading the final screen
 
-The top lines are `Link` (the interface and whether it is Wi-Fi), `Config`
+The top lines are `Link` (the interface and whether it is Wi-Fi), `Line`
+(the line speed loss was judged by: yours from the config, or the fastest
+download in the run; see
+[Diagnosis](diagnosis.md#a-batch-that-fills-the-wan-by-itself)), `Config`
 (the file used, when there is one), `Skipped` (each check that did not run,
 and why) and `Stopped` (when Ctrl-C cut the run short). Then a table, one row
 per batch:
@@ -63,12 +70,13 @@ per batch:
 | Column | Meaning |
 | --- | --- |
 | `TARGET`, `FAM`, `CONNS` | The target, its IP family and the number of connections |
-| `MEDIAN` | The batch's median rate |
+| `TOTAL` | The connections' combined rate at their peak: compare it with your line's speed |
+| `PER CONN` | The median connection's rate |
 | `BAD` | Connections that stalled, crawled, were lossy, failed or were reset |
 | `WORST` | The worst bad connection and why |
 
 A target that answered HTTP 429 or 403 is shown as `refused (HTTP 429)` with
-no median. It is never assessed or followed up, and it is skipped for the
+no rates. It is never assessed or followed up, and it is skipped for the
 rest of the run, because a refusal says nothing about your connection.
 
 Below the table:

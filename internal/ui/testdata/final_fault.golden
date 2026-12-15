@@ -1,11 +1,12 @@
 
 Link      en0  Wi-Fi  (results include your Wi-Fi link)
+Line      about 5.94 Gbps, the fastest download in this run; set context.wan_capacity_mbps to give your real line speed
 Skipped   traceroute: needs root: run with sudo
 
-TARGET           FAM   CONNS  MEDIAN     BAD          WORST
-debian-fastly    IPv4  8      92.8 MB/s  1 (stalled)  #1 ooo 29.4%, stalled 12.9s
-cloudflare-down  IPv4  8      92.8 MB/s  0            
-leaseweb-dal     IPv4  8      92.8 MB/s  0            
+TARGET           FAM   CONNS  TOTAL      PER CONN  BAD          WORST
+debian-fastly    IPv4  8      5.19 Gbps  742 Mbps  1 (stalled)  #1 ooo 29.4%, stalled 12.9s
+cloudflare-down  IPv4  8      5.94 Gbps  742 Mbps  0            
+leaseweb-dal     IPv4  8      5.94 Gbps  742 Mbps  0            
 
 Follow-ups
   fixed source port 50123  3 of 5 bad

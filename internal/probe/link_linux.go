@@ -5,8 +5,6 @@ package probe
 import (
 	"os"
 	"path/filepath"
-	"strconv"
-	"strings"
 )
 
 func defaultInterface() string {
@@ -26,16 +24,4 @@ func linkKind(iface string) string {
 		return LinkEthernet
 	}
 	return ""
-}
-
-func linkSpeedMbps(iface string) float64 {
-	b, err := os.ReadFile(filepath.Join("/sys/class/net", iface, "speed"))
-	if err != nil {
-		return 0
-	}
-	v, err := strconv.ParseUint(strings.TrimSpace(string(b)), 10, 64)
-	if err != nil || v >= 1e6 {
-		return 0
-	}
-	return float64(v)
 }

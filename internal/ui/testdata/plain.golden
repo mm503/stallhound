@@ -1,11 +1,11 @@
 == downloads
-  #1  151.101.2.132:443          0.0 MB/s  ooo 29.4%, stalled 12.9s
-  #2  151.101.2.132:443         92.8 MB/s  ooo 0.1%
-  #3  151.101.2.132:443         92.8 MB/s  ooo 0.1%
-  #4  151.101.2.132:443         92.8 MB/s  ooo 0.1%
-  #5  151.101.2.132:443         92.8 MB/s  ooo 0.1%
-  #6  151.101.2.132:443         92.8 MB/s  ooo 0.1%
-  #7  151.101.2.132:443         92.8 MB/s  ooo 0.1%
-  #8  151.101.2.132:443         92.8 MB/s  ooo 0.1%
-debian-fastly  IPv4  8 conns  median 92.8 MB/s  bad 1
+  #1  151.101.2.132:443          0.2 Mbps  ooo 29.4%, stalled 12.9s
+  #2  151.101.2.132:443          742 Mbps  ooo 0.1%
+  #3  151.101.2.132:443          742 Mbps  ooo 0.1%
+  #4  151.101.2.132:443          742 Mbps  ooo 0.1%
+  #5  151.101.2.132:443          742 Mbps  ooo 0.1%
+  #6  151.101.2.132:443          742 Mbps  ooo 0.1%
+  #7  151.101.2.132:443          742 Mbps  ooo 0.1%
+  #8  151.101.2.132:443          742 Mbps  ooo 0.1%
+debian-fastly  IPv4  8 conns  total 5.19 Gbps  per conn 742 Mbps  bad 1
 skipped  traceroute: needs root: run with sudo

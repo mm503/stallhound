@@ -41,6 +41,3 @@ func linkKind(iface string) string {
 	}
 	return parseHardwarePorts(string(out))[iface]
 }
-
-// linkSpeedMbps is unknown on macOS; set context.wan_capacity_mbps instead.
-func linkSpeedMbps(string) float64 { return 0 }
