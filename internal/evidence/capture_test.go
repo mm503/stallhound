@@ -155,3 +155,19 @@ func TestCompare(t *testing.T) {
 		}
 	}
 }
+
+// DumpAll writes every probe packet held in the ring, from every flow.
+func TestDumpAll(t *testing.T) {
+	c := NewCapturer(config.Capture{PortLo: 47000, PortHi: 47999, SnapLen: 128, Window: config.Duration(time.Minute), MaxBytes: 1 << 20})
+	c.Register(47001)
+	c.Register(47002)
+	now := time.Now()
+	c.ingest(now, 100, frame("192.168.1.2:47001", "151.101.2.132:443", 6, 1, 0))
+	c.ingest(now, 100, frame("192.168.1.2:47002", "104.16.1.2:443", 6, 1, 0))
+	c.ingest(now, 100, frame("192.168.1.2:50000", "104.16.1.2:443", 6, 1, 0)) // not a probe port
+	var buf bytes.Buffer
+	n, err := c.DumpAll(&buf)
+	if err != nil || n != 2 {
+		t.Fatalf("DumpAll = %d packets, %v; want 2", n, err)
+	}
+}

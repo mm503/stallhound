@@ -163,9 +163,13 @@ type Match struct {
 	LocalPort uint16         // the affected connection's local port
 	Remote    netip.AddrPort // and its remote endpoint
 	Edge      netip.Addr     // tail: every probe packet to or from this edge
+	All       bool           // every probe packet held, for --pcap
 }
 
 func (m Match) flow(p packet) bool {
+	if m.All {
+		return true
+	}
 	return p.src == m.Remote && p.dst.Port() == m.LocalPort || p.dst == m.Remote && p.src.Port() == m.LocalPort
 }
 
@@ -198,7 +202,7 @@ type Capturer struct {
 	Dropped uint64
 }
 
-// NewCapturer returns an idle capturer; Start (Linux only) feeds it.
+// NewCapturer returns an idle capturer; Start (Linux and macOS) feeds it.
 func NewCapturer(cfg config.Capture) *Capturer {
 	return &Capturer{cfg: cfg, reg: map[uint16]*flowReg{}}
 }
@@ -308,6 +312,11 @@ func (c *Capturer) ingest(ts time.Time, origLen int, data []byte) {
 		live = append(live, t)
 	}
 	c.tails = live
+}
+
+// DumpAll writes every probe packet still held in the ring to w as a pcap.
+func (c *Capturer) DumpAll(w io.Writer) (int, error) {
+	return c.Dump(w, Match{All: true}, 0)
 }
 
 // Dump writes the affected flow's packets from the ring to w as a pcap, then
