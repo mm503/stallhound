@@ -31,7 +31,7 @@ type suspect struct {
 }
 
 // followUps re-tests the worst connection of the targets with the most bad
-// connections.
+// or reset connections.
 func (r *Runner) followUps(ctx context.Context, st *runState) {
 	by := map[string]*suspect{}
 	for _, b := range st.rep.Batches {
@@ -39,7 +39,7 @@ func (r *Runner) followUps(ctx context.Context, st *runState) {
 			continue
 		}
 		for _, c := range b.Conns {
-			if c.Retest != "" || !record.IsBad(c.Class) || c.Remote == "" {
+			if c.Retest != "" || !record.IsBad(c.Class) && c.Class != record.ClassReset || c.Remote == "" {
 				continue
 			}
 			s := by[b.Target.Name]

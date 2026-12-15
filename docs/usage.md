@@ -98,8 +98,8 @@ can hide from one run.
 
 ## Follow-up tests
 
-When a batch has bad connections, stallhound re-tests the worst one, for the
-two targets with the most bad connections. A target's follow-ups start at
+When a batch has bad or reset connections, stallhound re-tests the worst
+one, for the two targets with the most of them. A target's follow-ups start at
 least 15 seconds after its last batch started. Each test is a small batch
 against the same target:
 

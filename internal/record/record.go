@@ -31,7 +31,10 @@ const (
 	ErrTimeout = "timeout" // transfer still incomplete at the deadline
 )
 
-// IsBad reports whether a class counts toward opening an episode.
+// IsBad reports whether a class makes a connection bad: one that counts
+// toward a batch's bad share and a verdict. A reset is not bad by this
+// test (a reset of every connection at once is its own pattern), but it
+// does trigger follow-ups.
 func IsBad(class string) bool {
 	switch class {
 	case ClassStalled, ClassCrawl, ClassLossy, ClassFailed:

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
@@ -359,5 +360,47 @@ targets:
 	}
 	if !strings.Contains(strings.Join(rep.Notes, "\n"), "conn has no IPv6 address") {
 		t.Errorf("notes = %q; want the missing IPv6 address mentioned", rep.Notes)
+	}
+}
+
+// A connection reset mid-transfer is a trigger for follow-ups, as stalls
+// and crawls are.
+func TestResetTriggersFollowUps(t *testing.T) {
+	shortFollowUpGap(t)
+	whole := server(t, false).Config.Handler
+	var reset atomic.Bool
+	resets := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Range") == "bytes=0-2097151" && reset.CompareAndSwap(false, true) {
+			w.Header().Set("Content-Length", strconv.Itoa(2<<20))
+			w.WriteHeader(http.StatusPartialContent)
+			w.Write(make([]byte, 64<<10))
+			w.(http.Flusher).Flush()
+			conn, _, err := w.(http.Hijacker).Hijack()
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			conn.(*net.TCPConn).SetLinger(0) // close with a RST
+			conn.Close()
+			return
+		}
+		whole.ServeHTTP(w, r)
+	}))
+	t.Cleanup(resets.Close)
+	r, p := runner(t, resets, server(t, false))
+	rep := r.Run(context.Background(), p)
+	classes := map[string]int{}
+	for _, b := range rep.Batches {
+		for _, c := range b.Conns {
+			if c.Retest == "" {
+				classes[c.Class]++
+			}
+		}
+	}
+	if classes["reset"] != 1 {
+		t.Fatalf("classes = %v; want one reset connection", classes)
+	}
+	if len(rep.Retests) == 0 {
+		t.Error("no follow-up ran for the reset connection")
 	}
 }
