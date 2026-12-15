@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"net/http"
 	"os"
 	"sync"
 	"time"
@@ -177,14 +178,28 @@ func (r *Runner) validate(ctx context.Context, st *runState, p Plan) Plan {
 			wg.Go(func() {
 				for _, f := range t.Families {
 					err := r.Env.Validate(ctx, t, f)
-					var nf *probe.ErrNoFamily
+					var (
+						nf *probe.ErrNoFamily
+						se *probe.StatusError
+						un *probe.ErrUnsuitable
+					)
 					switch {
 					case err == nil:
 						fams[i] = append(fams[i], f)
 					case errors.As(err, &nf):
 						st.note("%s has no %s route or address; skipping %s for it", t.Name, famName(f), famName(f))
-					default:
+					case errors.As(err, &se), errors.As(err, &un):
+						if se != nil && (se.Code == http.StatusTooManyRequests || se.Code == http.StatusForbidden) {
+							r.Env.Budget.Refuse(t.Name, se.Code)
+						}
 						st.skip(fmt.Sprintf("%s (%s)", t.Name, famName(f)), err.Error())
+					case ctx.Err() != nil:
+						// Ctrl-C: nothing will be probed anyway.
+					default:
+						// A network error at start-up may be the very fault
+						// the run is here to find: keep the family.
+						fams[i] = append(fams[i], f)
+						st.note("%s (%s) failed its pre-flight check: %v; probing it anyway", t.Name, famName(f), err)
 					}
 				}
 			})
