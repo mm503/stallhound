@@ -58,7 +58,7 @@ named, plus one control and the ping targets when you named some.
    is skipped for the rest of the run.
 3. **Upload, long and NDT.** The upload batch, then the `http_long` transfer
    with `--long` and the M-Lab test with `--ndt7`.
-4. **Follow-ups.** For the two targets with the most bad connections:
+4. **Follow-ups.** For the two targets with the most bad or reset connections:
    re-tests, a traceroute when raw sockets are available, and the capture
    comparison. See [Using stallhound](usage.md#follow-up-tests).
 5. **Assess.** `assess.Assess` returns the verdicts and hints; `Run` adds the
