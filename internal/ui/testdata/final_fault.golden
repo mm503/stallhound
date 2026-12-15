@@ -1,0 +1,24 @@
+
+Link      en0  Wi-Fi  (results include your Wi-Fi link)
+Skipped   traceroute: needs root: run with sudo
+
+TARGET           FAM   CONNS  MEDIAN     BAD          WORST
+debian-fastly    IPv4  8      92.8 MB/s  1 (stalled)  #1 ooo 29.4%, stalled 12.9s
+cloudflare-down  IPv4  8      92.8 MB/s  0            
+leaseweb-dal     IPv4  8      92.8 MB/s  0            
+
+Follow-ups
+  fixed source port 50123  3 of 5 bad
+
+Verdict   Per-connection path fault (pattern 1)
+Where     ISP network or ISP-to-CDN interconnect
+How sure  medium
+Affected  fastly
+Because   12.5% of 8 connections to fastly were stalled, crawling, lossy or failed
+          the bad connections averaged an out-of-order ratio of 29.4%
+          the control targets on other networks were clean in the same run
+          ICMP was clean: 0.0% loss at 56 bytes
+          seen in one batch only; run again with --repeat to confirm
+
+Next      stallhound check --repeat 10 debian-fastly
+Moved     1.9 GB in 41 s
