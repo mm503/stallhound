@@ -95,12 +95,17 @@ func (r *Runner) followUp(ctx context.Context, st *runState, t *config.Target, c
 		wanErr  error
 		wanPath string
 	)
-	defer wg.Wait() // runs before the deferred os.Remove
+	// On every return, wait for the WAN capture before removing its file.
+	defer func() {
+		wg.Wait()
+		if wanPath != "" {
+			os.Remove(wanPath)
+		}
+	}()
 	if wan != nil {
 		if f, err := os.CreateTemp("", "stallhound-wan-*.pcap"); err == nil {
 			wanPath = f.Name()
 			f.Close()
-			defer os.Remove(wanPath)
 			wg.Go(func() { wanErr = evidence.WANCapture(ctx, wan, edge, wanPath) })
 			sleepCtx(ctx, 2*time.Second) // let tcpdump start on the firewall
 		}
