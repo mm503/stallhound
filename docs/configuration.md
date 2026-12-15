@@ -96,7 +96,7 @@ target came from.
 | `url` | `http_parallel`, `http_long`, `upload` | required | `http://` or `https://` |
 | `auth` | `http_parallel`, `http_long` | none | `ghcr_anonymous`: fetch an anonymous pull token for a `https://ghcr.io/v2/<repo>/blobs/<digest>` URL |
 | `flows` | `http_parallel` | `8` | Connections per batch (`-n` overrides it) |
-| `range` | `http_parallel` | `20MiB` | Bytes requested per connection (`--size` overrides it) |
+| `range` | `http_parallel` | `20MiB` | Bytes requested per connection (`--size` overrides it, and also rewrites a `bytes=` query parameter in the URL, as in cloudflare's `__down?bytes=N`, which ignores Range) |
 | `timeout` | `http_parallel`, `upload`, `tcp_connect` | `15s`, `30s`, `5s` | Per-connection deadline |
 | `duration` | `http_long` | `60s` | How long the connection is held |
 | `rate_mbps` | `http_long` | `200` | Download rate cap |

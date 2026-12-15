@@ -103,3 +103,24 @@ func TestOptionsValidate(t *testing.T) {
 		t.Errorf("defaults refused: %v", err)
 	}
 }
+
+// cloudflare's __down ignores Range: its size is the bytes= parameter, so
+// --size must change that too.
+func TestPlanSizeRewritesBytesParameter(t *testing.T) {
+	o := DefaultOptions()
+	o.Size = 5 * config.MiB
+	p, err := MakePlan(builtins(t), o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, d := range p.Downloads {
+		if d.Name != "cloudflare-down" {
+			continue
+		}
+		if d.URL != "https://speed.cloudflare.com/__down?bytes=5242880" || d.Range != 5*config.MiB {
+			t.Errorf("cloudflare-down: URL %s, range %d", d.URL, d.Range)
+		}
+		return
+	}
+	t.Fatal("cloudflare-down not in the plan")
+}

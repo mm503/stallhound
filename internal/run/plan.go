@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/mm503/stallhound/internal/config"
@@ -108,6 +109,14 @@ func applyOverrides(t *config.Target, o Options) {
 		switch t.Kind {
 		case config.KindHTTPParallel:
 			t.Range = o.Size
+			// A URL that bounds the object itself, such as cloudflare's
+			// __down?bytes=N, ignores Range: change its size there too.
+			if u, err := url.Parse(t.URL); err == nil && u.Query().Has("bytes") {
+				q := u.Query()
+				q.Set("bytes", strconv.FormatInt(int64(o.Size), 10))
+				u.RawQuery = q.Encode()
+				t.URL = u.String()
+			}
 		case config.KindUpload:
 			t.Size = o.Size
 		}
