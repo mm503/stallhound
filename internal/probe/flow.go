@@ -67,7 +67,7 @@ func (e *Env) RunFlow(ctx context.Context, s FlowSpec) *FlowResult {
 	if ts.IsZero() {
 		ts = start
 	}
-	rec := &record.Conn{TS: ts, Host: e.Cfg.HostLabel, Probe: s.Probe, Batch: s.Batch, Target: s.Target.Name,
+	rec := &record.Conn{TS: ts, Probe: s.Probe, Batch: s.Batch, Target: s.Target.Name,
 		Group: s.Target.Group, Family: s.Family, Direction: dir, Retest: s.Retest, WANLoad: e.WANLoad()}
 	res := &FlowResult{Rec: rec}
 

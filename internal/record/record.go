@@ -43,7 +43,6 @@ func IsBad(class string) bool {
 // Conn is one probe connection.
 type Conn struct {
 	TS        time.Time `json:"ts"`
-	Host      string    `json:"host"`
 	Probe     string    `json:"probe"`
 	Batch     string    `json:"batch"`
 	Target    string    `json:"target"`
@@ -125,7 +124,6 @@ const (
 // Obs is one auxiliary observation; Kind says which fields are meaningful.
 type Obs struct {
 	TS     time.Time `json:"ts"`
-	Host   string    `json:"host"`
 	Kind   string    `json:"kind"`
 	Target string    `json:"target,omitempty"`
 	Group  string    `json:"group,omitempty"`

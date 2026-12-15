@@ -37,7 +37,7 @@ func Batch(seq int, at time.Time, target, group, family, edge string, wanLoad fl
 	th := config.Default().Classify
 	var conns []*record.Conn
 	for i, f := range flows {
-		c := &record.Conn{TS: at, Host: "pam", Probe: config.KindHTTPParallel, Batch: fmt.Sprintf("b-%04d", seq),
+		c := &record.Conn{TS: at, Probe: config.KindHTTPParallel, Batch: fmt.Sprintf("b-%04d", seq),
 			Target: target, Group: group, Family: family, Direction: "download",
 			Local: fmt.Sprintf("192.168.4.8:%d", 47000+seq%100*8+i), Remote: edge + ":443", ErrKind: f.ErrKind,
 			GoodputMbps: f.Mbps, LongestStallMs: f.StallMs, DurationMs: 300, Complete: f.StallMs == 0,
@@ -111,7 +111,7 @@ func Motivating() ([]record.Conn, []record.Obs) {
 		add(Batch(seq, at.Add(80*time.Second), "clouvider-dal", config.ControlGroup, "ipv4", "185.42.223.5", 0.05, Flows(8, 0, OK)...))
 		for _, tgt := range []string{"icmp-cloudflare", "icmp-github"} {
 			for _, size := range []int{56, 1472} {
-				obs = append(obs, record.Obs{TS: at.Add(90 * time.Second), Host: "pam", Kind: record.ObsICMP, Target: tgt,
+				obs = append(obs, record.Obs{TS: at.Add(90 * time.Second), Kind: record.ObsICMP, Target: tgt,
 					Family: "ipv4", Size: size, Sent: 75, Recv: 75, LossRatio: new(0.0), RTTMs: new(4.1)})
 			}
 		}
@@ -122,7 +122,7 @@ func Motivating() ([]record.Conn, []record.Obs) {
 // WANCapture is the observation a WAN capture produces when the loss is
 // already present on arrival at the firewall (573 of about 2,028 segments).
 func WANCapture(at time.Time) record.Obs {
-	return record.Obs{TS: at, Host: "pam", Kind: record.ObsCapture, Target: "ghcr-blob", Group: "fastly",
+	return record.Obs{TS: at, Kind: record.ObsCapture, Target: "ghcr-blob", Group: "fastly",
 		Capture: &record.Capture{Bundle: "2026-12-11T213108_ghcr-blob", Target: "ghcr-blob", Edge: "185.199.109.154",
 			Trigger: "episode", LocalGapRatio: new(0.29), WANGapRatio: new(573.0 / 2028), WANSegments: 2028,
 			LossAt: record.LossUpstream}}

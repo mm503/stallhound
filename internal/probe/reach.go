@@ -19,7 +19,7 @@ import (
 // target calls for it. A lost SYN shows as a connect time of 1 s or more.
 func (e *Env) RunConnect(ctx context.Context, t *config.Target, family string) *record.Conn {
 	now := time.Now()
-	rec := &record.Conn{TS: now, Host: e.Cfg.HostLabel, Probe: config.KindTCPConnect, Batch: e.NewBatchID(),
+	rec := &record.Conn{TS: now, Probe: config.KindTCPConnect, Batch: e.NewBatchID(),
 		Target: t.Name, Group: t.Group, Family: family, Direction: "connect", Class: record.ClassOK}
 	fail := func(kind string, err error) *record.Conn {
 		rec.ErrKind, rec.Err, rec.Class = kind, err.Error(), record.ClassFailed
@@ -112,7 +112,7 @@ func (e *Env) ICMPWindow(ctx context.Context, t *config.Target, family string, w
 				rerr = err
 				return
 			}
-			o := record.Obs{TS: time.Now(), Host: e.Cfg.HostLabel, Kind: record.ObsICMP, Target: t.Name,
+			o := record.Obs{TS: time.Now(), Kind: record.ObsICMP, Target: t.Name,
 				Group: t.Group, Family: family, Size: size, Sent: st.PacketsSent, Recv: st.PacketsRecv}
 			if st.PacketsSent > 0 {
 				o.LossRatio = new(float64(st.PacketsSent-min(st.PacketsRecv, st.PacketsSent)) / float64(st.PacketsSent))
