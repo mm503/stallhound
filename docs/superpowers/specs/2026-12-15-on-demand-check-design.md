@@ -1,6 +1,7 @@
 # On-demand stallhound: design
 
-Status: approved design, not yet implemented. Date: 2026-12-15.
+Status: implemented (2026-12-15). This is the design as approved; for
+current behaviour see [docs/](../../README.md), which is kept up to date.
 
 ## Summary
 
@@ -190,9 +191,10 @@ clock.
 
 Grouping is per target, direction and family, as the streams are today, so a
 clean target cannot mask a bad one. The "two consecutive bad batches" rule for
-opening an episode is replaced by a confidence rule: a fault seen in one
-batch gives at most `medium`; a repeat batch or a follow-up that reproduces it
-raises the confidence one step, as `raise` does today.
+opening an episode is replaced by a confidence cap: a fault seen in one bad
+batch gives at most `medium`. The cap is lifted, not raised a step, when the
+fault repeats in a second bad batch of the same stream, a follow-up re-test
+has bad connections, or a capture placed the loss.
 
 The rule table keeps its order (specific rules first, pattern 1 last before
 the fallback) and is ported from `rules.go`:
