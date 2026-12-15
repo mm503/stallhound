@@ -3,7 +3,9 @@ package tcpinfo
 import (
 	"encoding/json"
 	"math"
+	"sync/atomic"
 	"testing"
+	"time"
 )
 
 // series builds samples 100 ms apart from a list of cumulative byte counts.
@@ -85,5 +87,51 @@ func TestAbsentFields(t *testing.T) {
 	}
 	if m.ProgressBytes != 1000 {
 		t.Errorf("progress should fall back to the probe's byte counter, got %d", m.ProgressBytes)
+	}
+}
+
+// macOS reports out-of-order bytes, not segments.
+func TestDeriveOOOByteFallback(t *testing.T) {
+	var s0, s1 Sample
+	s0.TMs, s1.TMs = 0, 100
+	s0.Set(BytesReceived, 0)
+	s1.Set(BytesReceived, 1_000_000)
+	s1.Set(RxOOOBytes, 50_000)
+	m := Derive([]Sample{s0, s1}, false)
+	if m.OOORatio == nil || *m.OOORatio != 0.05 {
+		t.Fatalf("OOORatio = %v, want 0.05", m.OOORatio)
+	}
+	if r, ok := OOO(&s1); !ok || r != 0.05 {
+		t.Errorf("OOO(last) = %v, %v; want 0.05, true", r, ok)
+	}
+}
+
+// With no kernel min_rtt (macOS), the minimum of the smoothed RTT series
+// stands in, flagged as approximate.
+func TestDeriveMinRTTApprox(t *testing.T) {
+	var ss []Sample
+	for i, rttMs := range []uint64{40, 12, 30, 90} {
+		var s Sample
+		s.TMs = float64(i * 100)
+		s.Set(RTT, rttMs*1000)
+		ss = append(ss, s)
+	}
+	m := Derive(ss, false)
+	if m.MinRTTMs == nil || *m.MinRTTMs != 12 || !m.MinRTTApprox {
+		t.Fatalf("MinRTTMs = %v, approx %v; want 12, true", m.MinRTTMs, m.MinRTTApprox)
+	}
+	if m.QueueP95Ms == nil || *m.QueueP95Ms != 78 {
+		t.Errorf("QueueP95Ms = %v, want 78", m.QueueP95Ms)
+	}
+}
+
+func TestSamplerLast(t *testing.T) {
+	var rx, tx atomic.Uint64
+	s := Start(time.Now(), time.Hour, nil, &rx, &tx)
+	rx.Store(42)
+	s.Stop()
+	last, ok := s.Last()
+	if !ok || last.AppRx != 42 {
+		t.Fatalf("Last = %+v, %v; want AppRx 42", last, ok)
 	}
 }

@@ -17,6 +17,7 @@ type Metrics struct {
 	RcvSpaceMax    *uint64  `json:"rcv_space_max,omitempty"`
 	RTTMs          *float64 `json:"rtt_ms,omitempty"`
 	MinRTTMs       *float64 `json:"min_rtt_ms,omitempty"`
+	MinRTTApprox   bool     `json:"min_rtt_approx,omitempty"` // MinRTTMs is the smallest smoothed RTT seen, not the kernel's minimum
 	RcvMSS         *uint64  `json:"rcv_mss,omitempty"`
 	SndMSS         *uint64  `json:"snd_mss,omitempty"`
 	PMTU           *uint64  `json:"pmtu,omitempty"`
@@ -33,6 +34,23 @@ const (
 )
 
 func ptr[T any](v T) *T { return &v }
+
+// queueP95 is the 95th percentile of rtt - min over the series, in ms.
+func queueP95(series []Sample, minOf func(*Sample) (uint64, bool)) *float64 {
+	var q []float64
+	for i := range series {
+		r, ok1 := series[i].Get(RTT)
+		mn, ok2 := minOf(&series[i])
+		if ok1 && ok2 && r >= mn {
+			q = append(q, float64(r-mn)/1000)
+		}
+	}
+	if len(q) == 0 {
+		return nil
+	}
+	sort.Float64s(q)
+	return ptr(q[min(len(q)-1, len(q)*95/100)])
+}
 
 // progress is the byte counter that should keep growing during a transfer.
 func progress(s *Sample, upload bool) uint64 {
@@ -112,10 +130,8 @@ func Derive(series []Sample, upload bool) Metrics {
 	}
 
 	// Out-of-order ratio.
-	if ooo, ok := last.Get(RcvOOOPack); ok {
-		if segs, ok := last.Get(DataSegsIn); ok && segs > 0 {
-			m.OOORatio = ptr(float64(ooo) / float64(segs))
-		}
+	if r, ok := OOO(last); ok {
+		m.OOORatio = ptr(r)
 	}
 	// Upload loss ratio.
 	if re, ok := last.Get(BytesRetrans); ok {
@@ -146,19 +162,24 @@ func Derive(series []Sample, upload bool) Metrics {
 	if rtt, ok := last.Get(RTT); ok {
 		m.RTTMs = ptr(float64(rtt) / 1000)
 	}
-	if mr, ok := last.Get(MinRTT); ok && mr != 0 && mr != ^uint64(0)>>32 {
+	validMin := func(v uint64) bool { return v != 0 && v != ^uint64(0)>>32 }
+	if mr, ok := last.Get(MinRTT); ok && validMin(mr) {
 		m.MinRTTMs = ptr(float64(mr) / 1000)
-		var q []float64
+		m.QueueP95Ms = queueP95(series, func(s *Sample) (uint64, bool) {
+			v, ok := s.Get(MinRTT)
+			return v, ok && validMin(v)
+		})
+	} else if _, ok := last.Get(RTT); ok {
+		// No kernel minimum (macOS): use the smallest smoothed RTT seen.
+		var mn uint64
 		for i := range series {
-			r, ok1 := series[i].Get(RTT)
-			mn, ok2 := series[i].Get(MinRTT)
-			if ok1 && ok2 && r >= mn && mn != 0 && mn != ^uint64(0)>>32 {
-				q = append(q, float64(r-mn)/1000)
+			if v, ok := series[i].Get(RTT); ok && v > 0 && (mn == 0 || v < mn) {
+				mn = v
 			}
 		}
-		if len(q) > 0 {
-			sort.Float64s(q)
-			m.QueueP95Ms = ptr(q[min(len(q)-1, len(q)*95/100)])
+		if mn > 0 {
+			m.MinRTTMs, m.MinRTTApprox = ptr(float64(mn)/1000), true
+			m.QueueP95Ms = queueP95(series, func(*Sample) (uint64, bool) { return mn, true })
 		}
 	}
 

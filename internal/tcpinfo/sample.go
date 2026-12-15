@@ -39,6 +39,8 @@ const (
 	ReordSeen
 	RcvOOOPack
 	RcvWnd
+	RxOOOBytes    // macOS: bytes received out of order
+	TxRetransPkts // macOS: packets retransmitted
 	NumFields
 )
 
@@ -47,7 +49,7 @@ var fieldNames = [NumFields]string{
 	"advmss", "pmtu", "lost", "last_data_recv", "rtt", "rttvar", "snd_cwnd",
 	"rcv_rtt", "rcv_space", "total_retrans", "bytes_acked", "bytes_received",
 	"min_rtt", "data_segs_in", "bytes_sent", "bytes_retrans", "dsack_dups",
-	"reord_seen", "rcv_ooopack", "rcv_wnd",
+	"reord_seen", "rcv_ooopack", "rcv_wnd", "rx_ooo_bytes", "tx_retrans_pkts",
 }
 
 // Sample is one reading of a connection. Fields the running kernel does not
@@ -69,6 +71,32 @@ func (s *Sample) Set(f Field, v uint64) {
 // Get returns a field and whether the kernel reported it.
 func (s *Sample) Get(f Field) (uint64, bool) {
 	return s.v[f], s.has&(1<<uint(f)) != 0
+}
+
+// Last returns the most recent sample.
+func (s *Sampler) Last() (Sample, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if len(s.series) == 0 {
+		return Sample{}, false
+	}
+	return s.series[len(s.series)-1], true
+}
+
+// OOO is the out-of-order ratio so far: segments where the kernel counts
+// them (Linux), else bytes (macOS). ok is false when neither is reported.
+func OOO(s *Sample) (float64, bool) {
+	if ooo, ok := s.Get(RcvOOOPack); ok {
+		if segs, ok := s.Get(DataSegsIn); ok && segs > 0 {
+			return float64(ooo) / float64(segs), true
+		}
+	}
+	if ob, ok := s.Get(RxOOOBytes); ok {
+		if rb, ok := s.Get(BytesReceived); ok && rb > 0 {
+			return float64(ob) / float64(rb), true
+		}
+	}
+	return 0, false
 }
 
 // MarshalJSON writes present fields only.
