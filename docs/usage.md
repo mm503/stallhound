@@ -3,7 +3,8 @@
 ## When to run it
 
 Run it while the problem is happening: a download that crawls, a `git push`
-that hangs, an image pull that stops at 99%. A run takes about 30 seconds.
+that hangs, an image pull that stops at 99%. A default run takes about a minute, longer when it runs follow-ups
+(which wait 15 seconds) or with `--repeat`.
 
 If the problem comes and goes, run `stallhound --repeat 10`. It takes ten
 batches per target, 30 seconds apart, so a fault that shows up for a minute
@@ -45,11 +46,14 @@ short is dropped.
 
 ## Reading the final screen
 
-The top lines say which interface and config file were used and which
-checks were skipped, and why. Then a table, one row per batch:
+The top lines are `Link` (the interface and whether it is Wi-Fi), `Config`
+(the file used, when there is one), `Skipped` (each check that did not run,
+and why) and `Stopped` (when Ctrl-C cut the run short). Then a table, one row
+per batch:
 
 | Column | Meaning |
 | --- | --- |
+| `TARGET`, `FAM`, `CONNS` | The target, its IP family and the number of connections |
 | `MEDIAN` | The batch's median rate |
 | `BAD` | Connections that stalled, crawled, were lossy, failed or were reset |
 | `WORST` | The worst bad connection and why |
@@ -67,9 +71,12 @@ Below the table:
 - **How sure**: low, medium or high.
 - **Affected**: the targets' groups the verdict applies to.
 - **Because**: the measurements behind the verdict.
-- **Hint**: a suggestion that is not a verdict, for example to turn off a
-  traffic shaper on your router and run again.
+- **Hint**: a suggestion that is not a verdict. The one that exists today
+  is shown when out-of-order packets appeared on every target: "If your
+  firewall shapes traffic, disable the shaper and run stallhound again."
 - **Next**: commands that would settle it.
+- **Saved**: where `--pcap` wrote the capture, when it did.
+- **Moved**: how much data the run moved, and how long it took.
 
 One bad batch gives at most "medium", however clear it looks, because one
 batch could be bad luck. A fault counts as repeated when two batches of the

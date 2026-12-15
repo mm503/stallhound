@@ -7,17 +7,18 @@ is a working starting point.
 
 ## The file
 
-stallhound reads the first of these that exists:
+stallhound reads one file:
 
-1. The file named by `--config FILE`. A missing file is an error.
-2. `$XDG_CONFIG_HOME/stallhound/config.yaml`
-3. `~/.config/stallhound/config.yaml`
+- the one named by `--config FILE`; a missing file is an error; otherwise
+- `$XDG_CONFIG_HOME/stallhound/config.yaml` when `XDG_CONFIG_HOME` is set;
+- otherwise `~/.config/stallhound/config.yaml`.
 
-It is the same on Linux and macOS, and a missing default file is fine. Under
-`sudo`, stallhound uses the home directory of the user who ran `sudo`
-(`SUDO_USER`) and ignores `XDG_CONFIG_HOME`, so `sudo stallhound` reads the
-same file as `stallhound`. `stallhound targets` and the final screen show
-which file was used.
+It is the same on Linux and macOS. If the default file does not exist, the
+built-in targets are used and nothing is wrong. Under `sudo`, stallhound
+ignores `XDG_CONFIG_HOME` and uses `~/.config` in the home directory of the
+user who ran `sudo` (`SUDO_USER`), so `sudo stallhound` reads the same file
+as `stallhound` run without `XDG_CONFIG_HOME`. `stallhound targets` and the
+final screen show which file was used.
 
 Everything has a default. Unknown keys are rejected, so a typo fails at
 start-up instead of being ignored. Keys of the old background agent are
