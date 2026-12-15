@@ -70,4 +70,7 @@ type Report struct {
 	Elapsed     time.Duration
 	PcapPath    string // where --pcap saved the capture, when it did
 	Interrupted bool   // the run was cut short
+	// Assessed is the number of batches the assessment used: finished,
+	// neither re-tests nor refused.
+	Assessed int
 }

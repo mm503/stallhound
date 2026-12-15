@@ -12,6 +12,9 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/mm503/stallhound/internal/assess"
+	runpkg "github.com/mm503/stallhound/internal/run"
 )
 
 func serve(t *testing.T, stallFirst bool) string {
@@ -93,5 +96,40 @@ func TestTargets(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	if code := run([]string{"targets"}, &out, &errb); code != 0 || !strings.Contains(out.String(), "debian-fastly") {
 		t.Errorf("exit %d\n%s%s", code, out.String(), errb.String())
+	}
+}
+
+// When every target is skipped, no batch finishes: that is not a clean
+// result. The final screen still says why.
+func TestCheckNothingProbed(t *testing.T) {
+	missing := httptest.NewServer(http.NotFoundHandler())
+	t.Cleanup(missing.Close)
+	var out, errb bytes.Buffer
+	code := run([]string{"check", "--config", writeConfig(t, missing.URL, missing.URL), "--plain"}, &out, &errb)
+	if code != 2 {
+		t.Fatalf("exit %d, want 2\n%s%s", code, out.String(), errb.String())
+	}
+	if !strings.Contains(out.String(), "no batch finished") {
+		t.Errorf("final screen not printed:\n%s", out.String())
+	}
+}
+
+func TestExitCode(t *testing.T) {
+	fault := assess.Result{Verdicts: []assess.Verdict{{Pattern: 1}}}
+	for _, c := range []struct {
+		name string
+		rep  runpkg.Report
+		want int
+	}{
+		{"clean", runpkg.Report{Assessed: 3}, 0},
+		{"fault", runpkg.Report{Assessed: 3, Result: fault}, 1},
+		{"fault, interrupted", runpkg.Report{Assessed: 1, Result: fault, Interrupted: true}, 1},
+		{"interrupted", runpkg.Report{Assessed: 1, Interrupted: true}, 130},
+		{"interrupted before any batch", runpkg.Report{Interrupted: true}, 130},
+		{"nothing assessed", runpkg.Report{}, 2},
+	} {
+		if got := exitCode(&c.rep); got != c.want {
+			t.Errorf("%s: exit %d, want %d", c.name, got, c.want)
+		}
 	}
 }

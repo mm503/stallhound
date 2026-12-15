@@ -61,7 +61,9 @@ Next      stallhound check --repeat 10 debian-fastly
 
 A default run moves about 2 GB. `--size 5MiB` and `-n 4` make it lighter.
 
-Exit status: 0 when no fault was found, 1 when one was, 2 on an error.
+Exit status: 0 when no fault was found, 1 when one was (even if Ctrl-C cut
+the run short), 2 on an error or when no batch finished, and 130 when Ctrl-C
+stopped the run before a fault was found.
 
 ## What needs sudo
 
