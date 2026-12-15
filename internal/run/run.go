@@ -43,6 +43,10 @@ type runState struct {
 	batches []assess.Batch
 	pings   []assess.Ping
 	idleRTT map[string]*float64 // ping target -> idle 56-byte RTT
+	// lastStart is when each target's latest batch started, for pacing
+	// follow-ups.
+	lastStart map[string]time.Time
+	once      map[string]bool // keys of notes and skips already given
 }
 
 func (s *runState) emit(e Event) {
@@ -58,6 +62,34 @@ func (s *runState) skip(what, why string) {
 	s.emit(Skipped{what, why})
 }
 
+// skipOnce is skip, given at most once per key.
+func (s *runState) skipOnce(key, what, why string) {
+	if s.first(key) {
+		s.skip(what, why)
+	}
+}
+
+// first reports whether key is seen for the first time.
+func (s *runState) first(key string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.once[key] {
+		return false
+	}
+	s.once[key] = true
+	return true
+}
+
+// refused reports whether target t refused an earlier request, and says so
+// once per target.
+func (s *runState) refused(t *config.Target) bool {
+	code, ok := s.r.Env.Budget.Refused(t.Name)
+	if ok && s.first("refused/"+t.Name) {
+		s.note("%s refused a request with HTTP %d; skipped for the rest of this run", t.Name, code)
+	}
+	return ok
+}
+
 func (s *runState) note(format string, a ...any) {
 	text := fmt.Sprintf(format, a...)
 	s.mu.Lock()
@@ -70,7 +102,7 @@ func (s *runState) note(format string, a ...any) {
 // batch it cut short, and assesses what finished.
 func (r *Runner) Run(ctx context.Context, p Plan) *Report {
 	start := time.Now()
-	st := &runState{r: r, idleRTT: map[string]*float64{},
+	st := &runState{r: r, idleRTT: map[string]*float64{}, lastStart: map[string]time.Time{}, once: map[string]bool{},
 		rep: &Report{Link: r.Link, ConfigPath: r.ConfigPath, Options: r.Opts, Pings: map[string]*PingSummary{}}}
 
 	st.emit(Phase{"pre-flight"})
@@ -87,8 +119,8 @@ func (r *Runner) Run(ctx context.Context, p Plan) *Report {
 		st.note("%s is Wi-Fi: results include your Wi-Fi link", r.Link.Iface)
 	}
 	p = r.validate(ctx, st, p)
-	gw0 := r.gateway(ctx)
-	opticsRx, opticsLow := r.optics(ctx)
+	gw0 := r.gateway(ctx, st)
+	opticsRx, opticsLow := r.optics(ctx, st)
 	r.idlePings(ctx, st, p.Pings)
 
 	st.emit(Phase{"downloads"})
@@ -118,8 +150,8 @@ func (r *Runner) Run(ctx context.Context, p Plan) *Report {
 		r.savePcap(st)
 	}
 	failover := false
-	if gw0 != nil {
-		if gw1 := r.gateway(ctx); gw1 != nil && !maps.Equal(gw0, gw1) {
+	if gw0 != nil && ctx.Err() == nil {
+		if gw1 := r.gateway(ctx, st); gw1 != nil && !maps.Equal(gw0, gw1) {
 			failover = true
 			st.note("the firewall's gateway status changed during the run")
 		}
@@ -180,40 +212,53 @@ func famName(f string) string {
 
 // downloads runs every download target and family, Repeat times, keeping
 // repeats of one target Every apart. The connect checks run alongside the
-// first batch, so they see the link under load.
+// first batch, so they see the link under load, or after the downloads when
+// no batch ran.
 func (r *Runner) downloads(ctx context.Context, st *runState, p Plan) {
 	var connects sync.WaitGroup
-	first := true
+	started := false
+	startConnects := func() {
+		started = true
+		for _, c := range p.Connects {
+			for _, cf := range c.Families {
+				connects.Go(func() {
+					rec := r.Env.RunConnect(ctx, c, cf)
+					if ctx.Err() != nil {
+						return // cut short by Ctrl-C
+					}
+					st.mu.Lock()
+					st.rep.Connects = append(st.rep.Connects, rec)
+					st.mu.Unlock()
+				})
+			}
+		}
+	}
 	last := map[string]time.Time{}
 	for round := 1; round <= r.Opts.Repeat && ctx.Err() == nil; round++ {
 		for _, t := range p.Downloads {
 			for _, fam := range t.Families {
-				if ctx.Err() != nil {
+				if ctx.Err() != nil || st.refused(t) {
 					break
 				}
 				key := t.Name + "/" + fam
 				if prev, ok := last[key]; ok {
 					sleepCtx(ctx, r.Opts.Every-time.Since(prev))
+					if ctx.Err() != nil {
+						break
+					}
 				}
 				last[key] = time.Now()
-				if first {
-					first = false
-					for _, c := range p.Connects {
-						for _, cf := range c.Families {
-							connects.Go(func() {
-								rec := r.Env.RunConnect(ctx, c, cf)
-								st.mu.Lock()
-								st.rep.Connects = append(st.rep.Connects, rec)
-								st.mu.Unlock()
-							})
-						}
-					}
+				if !started {
+					startConnects()
 				}
 				r.oneBatch(ctx, st, t, fam, p.Pings, func(ctx context.Context) *probe.Batch {
 					return r.Env.RunParallel(ctx, t, fam, probe.BatchOpts{})
 				})
 			}
 		}
+	}
+	if !started && ctx.Err() == nil {
+		startConnects()
 	}
 	connects.Wait()
 }
@@ -229,8 +274,7 @@ func (r *Runner) eachFamily(ctx context.Context, st *runState, t *config.Target,
 
 // oneBatch runs a batch with a ping alongside it, and records both.
 func (r *Runner) oneBatch(ctx context.Context, st *runState, t *config.Target, fam string, pings []*config.Target, run func(context.Context) *probe.Batch) {
-	if code, ok := r.Env.Budget.Refused(t.Name); ok {
-		st.note("%s refused an earlier request with HTTP %d; skipped for the rest of this run", t.Name, code)
+	if st.refused(t) {
 		return
 	}
 	pt := pingFor(t.Group, pings)
@@ -240,27 +284,45 @@ func (r *Runner) oneBatch(ctx context.Context, st *runState, t *config.Target, f
 	)
 	pctx, stop := context.WithCancel(ctx)
 	if pt != nil && r.Privs.ICMP {
-		wg.Go(func() { res, _ = r.Env.ICMPWindow(pctx, pt, pt.Families[0], 5*time.Minute) })
+		wg.Go(func() {
+			var err error
+			res, err = r.Env.ICMPWindow(pctx, pt, pt.Families[0], 5*time.Minute)
+			if err != nil && pctx.Err() == nil { // not just the batch ending first
+				st.skipOnce("ping/"+pt.Name, "ping "+pt.Name, err.Error())
+			}
+		})
 	}
+	st.mu.Lock()
+	st.lastStart[t.Name] = time.Now()
+	st.mu.Unlock()
 	b := run(ctx)
 	stop()
 	wg.Wait()
 	if b == nil || ctx.Err() != nil {
 		return // cut short by Ctrl-C: says nothing about the path
 	}
-	ps, inflation := st.addPings(pt, res, true)
+	// A refused batch says nothing about the path, nor do the pings sent
+	// alongside it about the link under load.
+	var (
+		ps        *PingSummary
+		inflation *float64
+	)
+	if b.Refused == 0 {
+		ps, inflation = st.addPings(pt, res, true)
+	}
 	st.mu.Lock()
 	st.rep.Batches = append(st.rep.Batches, b)
 	if ps != nil {
 		st.rep.Pings[b.ID] = ps
 	}
-	if b.Refused == 0 { // a refused batch says nothing about the path
+	if b.Refused == 0 {
 		st.batches = append(st.batches, assess.Batch{Conns: b.Conns, InflationMs: inflation})
 	}
 	st.mu.Unlock()
 	st.emit(BatchDone{Batch: b, Ping: ps})
-	if b.Refused != 0 {
-		st.note("%s refused a batch with HTTP %d; that batch is not counted", t.Name, b.Refused)
+	if b.Refused != 0 && st.first("refused/"+t.Name) {
+		st.note("%s refused a batch with HTTP %d; that batch is not counted, and %s is skipped for the rest of this run",
+			t.Name, b.Refused, t.Name)
 	}
 }
 
@@ -286,7 +348,7 @@ func (r *Runner) idlePings(ctx context.Context, st *runState, pings []*config.Ta
 		wg.Go(func() {
 			res, err := r.Env.ICMPWindow(ctx, t, t.Families[0], idlePingWindow)
 			if err != nil {
-				st.skip("ping "+t.Name, err.Error())
+				st.skipOnce("ping/"+t.Name, "ping "+t.Name, err.Error())
 				return
 			}
 			st.addPings(t, res, false)
@@ -327,28 +389,34 @@ func (s *runState) addPings(t *config.Target, res []probe.ICMPResult, loaded boo
 	return ps, inflation
 }
 
-func (r *Runner) gateway(ctx context.Context) map[string]string {
+func (r *Runner) gateway(ctx context.Context, st *runState) map[string]string {
 	g := r.Cfg.Plugins.Gateway
 	if g == nil {
 		return nil
 	}
 	m, err := plugins.NewGateway(g).Read(ctx)
 	if err != nil {
+		st.skipOnce("plugin/gateway", "gateway plugin", err.Error())
 		return nil
 	}
 	return m
 }
 
-func (r *Runner) optics(ctx context.Context) (rx, low *float64) {
+func (r *Runner) optics(ctx context.Context, st *runState) (rx, low *float64) {
 	oc := r.Cfg.Plugins.Optics
 	if oc == nil {
 		return nil, nil
 	}
 	o, err := plugins.NewOptics(oc)
-	if err != nil {
-		return nil, nil
+	if err == nil {
+		rx, _, err = o.Read(ctx)
 	}
-	if rx, _, err = o.Read(ctx); err != nil || rx == nil {
+	switch {
+	case err != nil:
+		st.skipOnce("plugin/optics", "optics plugin", err.Error())
+		return nil, nil
+	case rx == nil:
+		st.skipOnce("plugin/optics", "optics plugin", "the gateway gave no receive power reading")
 		return nil, nil
 	}
 	return rx, new(oc.LowThreshold)

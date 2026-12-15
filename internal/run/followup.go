@@ -19,6 +19,11 @@ import (
 // maxFollowUpTargets bounds how long follow-ups take.
 const maxFollowUpTargets = 2
 
+// followUpGap is how long after a target's last batch started its first
+// re-test may start: the minimum spacing of repeats. A variable so tests can
+// shorten it.
+var followUpGap = 15 * time.Second
+
 type suspect struct {
 	t    *config.Target
 	conn *record.Conn
@@ -76,12 +81,21 @@ func (r *Runner) followUp(ctx context.Context, st *runState, t *config.Target, c
 		return
 	}
 	edge := remote.Addr().Unmap()
+	// Keep the first re-test as far from the target's last batch as repeats
+	// are from each other; the re-tests themselves run back to back.
+	st.mu.Lock()
+	last := st.lastStart[t.Name]
+	st.mu.Unlock()
+	if sleepCtx(ctx, followUpGap-time.Since(last)); ctx.Err() != nil {
+		return
+	}
 	wan := r.Cfg.Plugins.WANCapture
 	var (
 		wg      sync.WaitGroup
 		wanErr  error
 		wanPath string
 	)
+	defer wg.Wait() // runs before the deferred os.Remove
 	if wan != nil {
 		if f, err := os.CreateTemp("", "stallhound-wan-*.pcap"); err == nil {
 			wanPath = f.Name()
@@ -93,17 +107,30 @@ func (r *Runner) followUp(ctx context.Context, st *runState, t *config.Target, c
 	}
 	since := time.Now()
 	retests, batches := r.Env.FollowUps(ctx, probe.FollowUpSpec{Target: t, Conn: c, AltPath: r.Cfg.Plugins.AltPath})
-	for _, b := range batches {
+	if ctx.Err() != nil {
+		return // cut short by Ctrl-C: says nothing about the path
+	}
+	// FollowUps returns one re-test per batch, in step. A re-test the target
+	// refused with 429 or 403 says nothing about the path: its batch is
+	// shown, but the re-test does not count.
+	for i, b := range batches {
 		st.mu.Lock()
 		st.rep.Batches = append(st.rep.Batches, b)
+		if b.Refused == 0 && i < len(retests) {
+			st.rep.Retests = append(st.rep.Retests, retests[i])
+		}
 		st.mu.Unlock()
 		st.emit(BatchDone{Batch: b})
+		if b.Refused != 0 && st.first("refused/"+t.Name) {
+			st.note("%s refused a re-test with HTTP %d; that re-test is not counted, and %s is skipped for the rest of this run",
+				t.Name, b.Refused, t.Name)
+		}
 	}
-	st.mu.Lock()
-	st.rep.Retests = append(st.rep.Retests, retests...)
-	st.mu.Unlock()
-	if r.Privs.Raw && ctx.Err() == nil {
+	if r.Privs.Raw {
 		tr := r.Env.Trace(ctx, netip.AddrPortFrom(edge, remote.Port()), traceRounds)
+		if ctx.Err() != nil {
+			return
+		}
 		trace := Trace{Target: t.Name, Edge: edge.String(), Text: tr.Text()}
 		if l, ok := tr.FinalLoss(); ok {
 			trace.FinalLoss = &l
@@ -113,6 +140,9 @@ func (r *Runner) followUp(ctx context.Context, st *runState, t *config.Target, c
 		st.mu.Unlock()
 	}
 	wg.Wait()
+	if ctx.Err() != nil {
+		return // a capture cut short says nothing either
+	}
 
 	capt := record.Capture{Target: t.Name, Edge: edge.String(), Trigger: "follow-up"}
 	var local evidence.GapStats
