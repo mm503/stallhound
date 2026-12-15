@@ -49,23 +49,38 @@ Eight parallel flows can carry more than the WAN does. TCP then finds its
 rate by losing packets at the bottleneck, so every flow shows a few percent
 out of order. That is the batch's own congestion, not a path fault.
 
-Each batch records its *self-load*: the summed goodput of its concurrent
-flows (the single flow's goodput for `http_long` and `upload`) as a share of
-the WAN capacity from [`context.wan_capacity_mbps`](configuration.md#context).
-When the self-load is over 80%, the out-of-order and upload-loss rules do not
-make a connection `lossy`, and those connections do not count as high
-out-of-order or lossy uploads in pattern 10 and the shaper hint. Stalls,
-crawls, resets and failures still count: the batch's own congestion does not
-explain them.
+Each batch records its *total*: the combined rate of its connections at
+their peak. When the transfers took more than a second, it is the most bytes
+they moved together in any second of the sampled series (`tcpinfo.PeakMbps`),
+and never less than their average over the whole batch; when they took less,
+it is everything they moved over the exact time from the first transfer
+starting to the last one ending. Either way it is never below the fastest
+single connection's rate, which the line carried while that connection ran. Adding up each
+connection's own average would overstate it, because connections that finish
+at different times never all ran at once. Flows that run one after another
+(the fixed-port re-test) use the fastest single flow instead.
 
-The self-load is absent when the capacity is unknown, and then nothing
-changes. It is only as good as the capacity: with the default, the
-interface's link speed (Linux), a 10 GbE host behind a 1 Gbps line never
-looks saturated. The single capacity also applies to uploads, so on an
-asymmetric line an upload rarely counts as saturating.
+The *self-load* is the total as a share of the line speed. When it is over
+80%, the out-of-order and upload-loss rules do not make a connection
+`lossy`, and those connections do not count as high out-of-order or lossy
+uploads in pattern 10 and the shaper hint. Stalls, crawls, resets and
+failures still count: the batch's own congestion does not explain them.
 
-On macOS the link speed is not read, so set `context.wan_capacity_mbps`
-for this guard to work.
+The line speed is [`context.wan_capacity_mbps`](configuration.md#context)
+when it is set. Otherwise the run estimates it from its own downloads: once
+the download batches are done, each target's fastest total is a lower bound
+on the line, and each download batch is judged against the fastest *other*
+target, then re-classified. The live lines printed earlier keep their first
+classes; a note says how many connections stopped counting as lossy, and the
+final screen and the verdict use the new classes. Follow-ups are judged
+against the same estimate.
+
+A batch is never judged against itself: when only one target ran, as in
+`stallhound check --repeat 10 debian-fastly`, there is nothing to compare
+it with and its self-load stays absent. Uploads are judged only against the
+configured line speed, since many lines are slower up than down. The
+interface's own link speed is not used: a 10 GbE port behind a 2 Gbps line
+would never look full.
 
 ## Assessing a run
 

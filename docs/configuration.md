@@ -67,11 +67,12 @@ size are not settings.
 | Key | Default | Meaning |
 | --- | --- | --- |
 | `interface` | the default-route interface | Interface the link type is read from |
-| `wan_capacity_mbps` | the link speed on Linux; unknown on macOS | Your real bottleneck. A batch whose flows together fill it has its own congestion loss discounted (see [Diagnosis](diagnosis.md#a-batch-that-fills-the-wan-by-itself)) |
+| `wan_capacity_mbps` | estimated from the run's downloads | Your real bottleneck, in Mbps. A batch whose flows together fill it has its own congestion loss discounted (see [Diagnosis](diagnosis.md#a-batch-that-fills-the-wan-by-itself)) |
 
-Set `wan_capacity_mbps` to your line's speed, for example 2500 for a 2.5GbE
-WAN port. With the Linux default it only works when the computer's own link
-is the bottleneck, and on macOS there is no default.
+Set `wan_capacity_mbps` to your line's speed, for example 2000 for a 2 Gbps
+line. Without it, each target is compared with the fastest download another
+target reached in the same run, which works only when the run has more than
+one target, and uploads are not compared at all.
 
 ## `dns`
 

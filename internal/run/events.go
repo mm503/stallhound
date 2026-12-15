@@ -53,23 +53,28 @@ type Trace struct {
 
 // Report is everything one run found, for the final screen.
 type Report struct {
-	Link        probe.Link
-	ConfigPath  string
-	Options     Options
-	Skipped     []Skipped
-	Notes       []string
-	Batches     []*probe.Batch
-	Pings       map[string]*PingSummary // by batch ID
-	Connects    []*record.Conn
-	Retests     []record.Retest
-	Captures    []assess.Capture
-	Traces      []Trace
-	Result      assess.Result
-	Next        []string // commands that would settle the result
-	Bytes       int64    // bytes moved by probes
-	Elapsed     time.Duration
-	PcapPath    string // where --pcap saved the capture, when it did
-	Interrupted bool   // the run was cut short
+	Link       probe.Link
+	ConfigPath string
+	// LineMbps is the line speed self-congestion was judged by: the
+	// configured one when LineConfigured, else the fastest download batch
+	// of the run; 0 when neither is known.
+	LineMbps       float64
+	LineConfigured bool
+	Options        Options
+	Skipped        []Skipped
+	Notes          []string
+	Batches        []*probe.Batch
+	Pings          map[string]*PingSummary // by batch ID
+	Connects       []*record.Conn
+	Retests        []record.Retest
+	Captures       []assess.Capture
+	Traces         []Trace
+	Result         assess.Result
+	Next           []string // commands that would settle the result
+	Bytes          int64    // bytes moved by probes
+	Elapsed        time.Duration
+	PcapPath       string // where --pcap saved the capture, when it did
+	Interrupted    bool   // the run was cut short
 	// Assessed is the number of batches the assessment used: finished,
 	// neither re-tests nor refused.
 	Assessed int

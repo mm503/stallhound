@@ -23,7 +23,7 @@ capture:
   port_range: 47000-47999
 
 context:
-  # wan_capacity_mbps: 2500  # your real bottleneck; default: the link speed (Linux only)
+  # wan_capacity_mbps: 2000  # your line speed in Mbps; default: estimated from the run's downloads
 
 # Targets with the name of a built-in replace it; others are added.
 # stallhound targets  lists what will run.

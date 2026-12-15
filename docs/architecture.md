@@ -58,6 +58,9 @@ named, plus one control and the ping targets when you named some.
    is skipped for the rest of the run.
 3. **Upload, long and NDT.** The upload batch, then the `http_long` transfer
    with `--long` and the M-Lab test with `--ndt7`.
+   Then, when `context.wan_capacity_mbps` is not set, the line speed is
+   estimated from the download batches and they are re-classified (see
+   [Diagnosis](diagnosis.md#a-batch-that-fills-the-wan-by-itself)).
 4. **Follow-ups.** For the two targets with the most bad or reset connections:
    re-tests, a traceroute when raw sockets are available, and the capture
    comparison. See [Using stallhound](usage.md#follow-up-tests).
@@ -158,8 +161,9 @@ the Linux-tagged sampler tests on a Mac.
 - `upload` is HTTP POST only.
 - The fixed-source-port re-test can come back inconclusive behind a NAT that
   refuses immediate port reuse; those repeats are left out of the count.
-- Link speed is read on Linux only. On macOS, set `context.wan_capacity_mbps`
-  so a batch that fills the link by itself is not read as loss.
+- Without `context.wan_capacity_mbps`, the line speed comes from the run's
+  own downloads: a run of one target cannot excuse that target's own
+  congestion, and uploads are never excused.
 - Pattern 3 (interconnect congestion at the same hours on several days)
   needs history, and pattern 13 as originally specified needs a second host,
   so neither can be found by one run.

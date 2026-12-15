@@ -34,6 +34,27 @@ type Batch struct {
 	// Refused is the HTTP status (429 or 403) with which the target refused
 	// some of the batch, or 0. Such a batch says nothing about the path.
 	Refused int
+	// TotalMbps is the combined rate of the batch's connections at their
+	// peak (tcpinfo.PeakMbps); 0 when unknown or when they ran one after
+	// another.
+	TotalMbps float64
+}
+
+// LineEstimate is the fastest batch total each download target reached in
+// a run, in Mbps. It stands in for the line speed when none is configured.
+type LineEstimate map[string]float64
+
+// For is the line speed to judge target's batches by: the fastest total any
+// other target reached, so a batch is never measured against itself. It is
+// 0 when no other target finished a batch.
+func (l LineEstimate) For(target string) float64 {
+	var best float64
+	for name, v := range l {
+		if name != target {
+			best = max(best, v)
+		}
+	}
+	return best
 }
 
 // BatchOpts adjust a batch for follow-up tests.
@@ -196,20 +217,78 @@ func (e *Env) backOff(t *config.Target, code int) {
 	e.Log.Warn("target refused the probe; skipping it for the rest of this run", "target", t.Name, "status", code)
 }
 
-// finish records a batch's connections and classifies them. concurrent says
-// the flows ran at the same time, so their goodputs add up on the link.
-func (e *Env) finish(ctx context.Context, b *Batch, results []*FlowResult, concurrent bool) *Batch {
-	var agg float64
+// spanMbps is the combined rate of the flows over the time from the first
+// transfer starting to the last one ending, and that time; the time is 0
+// when no flow moved data. The rate is never below the fastest flow's own:
+// while that flow ran, the line carried at least that much.
+func spanMbps(results []*FlowResult) (float64, time.Duration) {
+	var (
+		first, last time.Time
+		bytes       int64
+		fastest     float64
+	)
 	for _, r := range results {
-		if concurrent {
-			agg += r.Rec.GoodputMbps
-		} else {
-			agg = max(agg, r.Rec.GoodputMbps)
+		fastest = max(fastest, r.Rec.GoodputMbps)
+		if r.Rec.Bytes <= 0 || r.XferStart.IsZero() {
+			continue
+		}
+		if first.IsZero() || r.XferStart.Before(first) {
+			first = r.XferStart
+		}
+		if r.End.After(last) {
+			last = r.End
+		}
+		bytes += r.Rec.Bytes
+	}
+	span := last.Sub(first)
+	if first.IsZero() || span <= 0 {
+		return 0, 0
+	}
+	return max(fastest, float64(bytes)*8/span.Seconds()/1e6), span
+}
+
+// finish records a batch's connections and classifies them. concurrent says
+// the flows ran at the same time, so their rates add up on the line.
+func (e *Env) finish(ctx context.Context, b *Batch, results []*FlowResult, concurrent bool) *Batch {
+	var load float64 // what the batch put on the line at its peak
+	if concurrent {
+		avg, span := spanMbps(results)
+		if span > time.Second {
+			// Long enough for the sampled series to find the busiest second.
+			// Sampling every 100 ms can still undershoot it, and the peak is
+			// never below the average.
+			var (
+				flows []tcpinfo.Flow
+				t0    time.Time
+			)
+			for _, r := range results {
+				if !r.Start.IsZero() && (t0.IsZero() || r.Start.Before(t0)) {
+					t0 = r.Start
+				}
+			}
+			for _, r := range results {
+				if !r.Start.IsZero() {
+					flows = append(flows, tcpinfo.Flow{OffsetMs: float64(r.Start.Sub(t0).Microseconds()) / 1000, Series: r.Series})
+				}
+			}
+			if v, ok := tcpinfo.PeakMbps(flows, results[0].Rec.Direction == "upload"); ok {
+				avg = max(avg, v)
+			}
+		}
+		// Shorter than a second: the exact transfer times beat the samples.
+		b.TotalMbps, load = avg, avg
+	} else {
+		for _, r := range results {
+			load = max(load, r.Rec.GoodputMbps)
 		}
 	}
+	capacity := e.WANCapacityMbps
+	if capacity == 0 && len(results) > 0 && results[0].Rec.Direction == "download" {
+		capacity = e.DownLine.For(b.Target.Name)
+	}
 	var self *float64
-	if e.WANCapacityMbps > 0 {
-		self = new(agg / e.WANCapacityMbps)
+	if capacity > 0 {
+		self = new(load / capacity)
 	}
 	for _, r := range results {
 		r.Rec.SelfLoad = self

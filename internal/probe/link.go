@@ -18,8 +18,10 @@ const (
 type Link struct {
 	Iface string
 	Kind  string // LinkEthernet, LinkWiFi, or "" when unknown
-	// CapacityMbps is the configured wan_capacity_mbps, else the link speed
-	// where the OS reports it (Linux), else 0.
+	// CapacityMbps is the configured wan_capacity_mbps, else 0. The
+	// interface's own link speed is not used: it is rarely the bottleneck
+	// (a 10 GbE port behind a 2 Gbps line), and too high a capacity hides a
+	// batch that filled the line.
 	CapacityMbps float64
 }
 
@@ -32,11 +34,8 @@ func DetectLink(cfg *config.Config) Link {
 	}
 	if l.Iface != "" {
 		l.Kind = linkKind(l.Iface)
-		l.CapacityMbps = linkSpeedMbps(l.Iface)
 	}
-	if cfg.Context.WANCapacityMbps > 0 {
-		l.CapacityMbps = cfg.Context.WANCapacityMbps
-	}
+	l.CapacityMbps = cfg.Context.WANCapacityMbps
 	return l
 }
 

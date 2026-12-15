@@ -34,8 +34,17 @@ func (p palette) class(class, s string) string {
 	return s
 }
 
-// mbs formats megabits per second as megabytes per second.
-func mbs(mbps float64) string { return fmt.Sprintf("%.1f MB/s", mbps/8) }
+// rate formats megabits per second the way lines are sold: Mbps, or Gbps
+// from 1000 Mbps.
+func rate(mbps float64) string {
+	switch {
+	case mbps >= 1000:
+		return fmt.Sprintf("%.2f Gbps", mbps/1000)
+	case mbps >= 100:
+		return fmt.Sprintf("%.0f Mbps", mbps)
+	}
+	return fmt.Sprintf("%.1f Mbps", mbps)
+}
 
 func famName(f string) string {
 	if f == "ipv6" {
@@ -90,11 +99,21 @@ func connDetail(c *record.Conn) string {
 	return strings.Join(parts, ", ")
 }
 
-// medianText is the batch median, or "-" when the target refused the batch
-// and the connections say nothing about the path.
+// medianText is the median rate of one connection of the batch, or "-"
+// when the target refused the batch and the connections say nothing about
+// the path.
 func medianText(b *probe.Batch) string {
 	if b.Refused != 0 {
 		return "-"
 	}
-	return mbs(b.Stats.MedianMbps)
+	return rate(b.Stats.MedianMbps)
+}
+
+// totalText is the batch's connections' combined rate at its peak, or "-"
+// when it is unknown or the target refused the batch.
+func totalText(b *probe.Batch) string {
+	if b.Refused != 0 || b.TotalMbps <= 0 {
+		return "-"
+	}
+	return rate(b.TotalMbps)
 }

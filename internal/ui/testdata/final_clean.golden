@@ -1,11 +1,12 @@
 
 Link      en0  Wi-Fi  (results include your Wi-Fi link)
+Line      unknown: set context.wan_capacity_mbps, or packets a batch loses by filling your line count against the path
 Skipped   traceroute: needs root: run with sudo
 
-TARGET           FAM   CONNS  MEDIAN     BAD  WORST
-debian-fastly    IPv4  8      92.8 MB/s  0    
-cloudflare-down  IPv4  8      92.8 MB/s  0    
-leaseweb-dal     IPv4  8      92.8 MB/s  0    
+TARGET           FAM   CONNS  TOTAL      PER CONN  BAD  WORST
+debian-fastly    IPv4  8      5.94 Gbps  742 Mbps  0    
+cloudflare-down  IPv4  8      5.94 Gbps  742 Mbps  0    
+leaseweb-dal     IPv4  8      5.94 Gbps  742 Mbps  0    
 
 Verdict   No fault found
           Intermittent faults can hide from one run: stallhound check --repeat 10

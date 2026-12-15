@@ -46,7 +46,7 @@ func connLine(i int, c *record.Conn) string {
 	if remote == "" {
 		remote = "-"
 	}
-	line := fmt.Sprintf("  #%-2d %-24s %10s", i+1, remote, mbs(c.GoodputMbps))
+	line := fmt.Sprintf("  #%-2d %-24s %10s", i+1, remote, rate(c.GoodputMbps))
 	if d := connDetail(c); d != "" {
 		line += "  " + d
 	}
@@ -68,8 +68,8 @@ func batchLine(b *probe.Batch, ps *run.PingSummary) string {
 	if b.Refused != 0 {
 		badText = fmt.Sprintf("refused (HTTP %d)", b.Refused)
 	}
-	line := fmt.Sprintf("%s  %s  %d conns  median %s  %s%s", b.Target.Name, famName(b.Family),
-		len(b.Conns), medianText(b), badText, kind)
+	line := fmt.Sprintf("%s  %s  %d conns  total %s  per conn %s  %s%s", b.Target.Name, famName(b.Family),
+		len(b.Conns), totalText(b), medianText(b), badText, kind)
 	if ps != nil && ps.Loss56 != nil {
 		line += fmt.Sprintf("  ping loss %s", pct(*ps.Loss56))
 		if ps.RTTMs != nil && ps.IdleRTTMs != nil {

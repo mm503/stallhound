@@ -146,6 +146,7 @@ func (r *Runner) Run(ctx context.Context, p Plan) *Report {
 			st.note("M-Lab NDT (%s): download %.0f Mbps, upload %.0f Mbps", n.Server, n.DownloadMbps, n.UploadMbps)
 		}
 	}
+	r.lineSpeed(st)
 	if r.Opts.FollowUps && ctx.Err() == nil {
 		r.followUps(ctx, st)
 	}

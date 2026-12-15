@@ -34,9 +34,12 @@ type Env struct {
 	Budget  *Budget
 	DNS     *Resolver
 	ASN     *ASNResolver
-	// WANCapacityMbps is the WAN capacity used for load ratios; 0 when
-	// unknown.
+	// WANCapacityMbps is the configured line speed used for load ratios; 0
+	// when it is not configured.
 	WANCapacityMbps float64
+	// DownLine stands in for the line speed of downloads when none is
+	// configured. The runner sets it once the download batches are done.
+	DownLine LineEstimate
 	// Watch, when set, is told about every flow connection as it opens.
 	// It is called from the flow's goroutine and must not block.
 	Watch func(FlowStart)
