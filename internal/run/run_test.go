@@ -80,6 +80,14 @@ targets:
 
 func TestRunClean(t *testing.T) {
 	r, p := runner(t, server(t, false), server(t, false))
+	// This test checks the run's plumbing, not stall detection
+	// (TestRunStuckConnection does that with the real thresholds). A
+	// loopback flow takes milliseconds, so a scheduler pause of 2 s on a
+	// busy CI runner reads as a stalled or crawling connection; on GitHub's
+	// Linux runner it once did. Failures, resets and loss still count.
+	r.Cfg.Classify.StallSeconds = 3600
+	r.Cfg.Classify.CrawlFraction = 1e-9
+	r.Cfg.Classify.SlowFraction = 1e-9
 	rep := r.Run(context.Background(), p)
 	if rep.Result.Fault() {
 		t.Fatalf("clean run gave %+v", rep.Result.Verdicts)

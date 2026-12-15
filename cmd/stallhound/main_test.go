@@ -60,8 +60,19 @@ targets:
 }
 
 func TestCheckClean(t *testing.T) {
+	cfg := writeConfig(t, serve(t, false), serve(t, false))
+	// Timing thresholds off: a loopback flow takes milliseconds, so a
+	// scheduler pause on a busy CI runner would read as a stall. This test
+	// checks the clean path and exit code; TestCheckFault keeps the real
+	// thresholds. Failures, resets and loss still count.
+	f, err := os.OpenFile(cfg, os.O_APPEND|os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.WriteString("classify: {stall_seconds: 3600, crawl_fraction: 0.000000001, slow_fraction: 0.000000001}\n")
+	f.Close()
 	var out, errb bytes.Buffer
-	code := run([]string{"check", "--config", writeConfig(t, serve(t, false), serve(t, false)), "--plain"}, &out, &errb)
+	code := run([]string{"check", "--config", cfg, "--plain"}, &out, &errb)
 	if code != 0 {
 		t.Fatalf("exit %d, want 0\n%s%s", code, out.String(), errb.String())
 	}
