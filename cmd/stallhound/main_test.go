@@ -1,0 +1,97 @@
+package main
+
+import (
+	"bytes"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+)
+
+func serve(t *testing.T, stallFirst bool) string {
+	t.Helper()
+	var stalled atomic.Bool
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		end := 1<<20 - 1
+		if v, ok := strings.CutPrefix(r.Header.Get("Range"), "bytes=0-"); ok {
+			end, _ = strconv.Atoi(v)
+		}
+		n := end + 1
+		w.Header().Set("Content-Range", fmt.Sprintf("bytes 0-%d/%d", end, n))
+		w.Header().Set("Content-Length", strconv.Itoa(n))
+		w.WriteHeader(http.StatusPartialContent)
+		if stallFirst && n == 2<<20 && stalled.CompareAndSwap(false, true) {
+			w.Write(make([]byte, 64<<10))
+			w.(http.Flusher).Flush()
+			select {
+			case <-r.Context().Done():
+			case <-time.After(20 * time.Second):
+			}
+			return
+		}
+		w.Write(make([]byte, n))
+	}))
+	t.Cleanup(srv.Close)
+	return srv.URL
+}
+
+func writeConfig(t *testing.T, cdn, ctl string) string {
+	t.Helper()
+	p := filepath.Join(t.TempDir(), "config.yaml")
+	os.WriteFile(p, []byte(fmt.Sprintf(`
+builtin_targets: false
+asn_lookup: off
+targets:
+  - {name: cdn, group: cdn, kind: http_parallel, url: %q, range: 2MiB, timeout: 3s, families: [ipv4]}
+  - {name: ctl, group: control, kind: http_parallel, url: %q, range: 2MiB, timeout: 3s, families: [ipv4]}
+`, cdn, ctl)), 0o644)
+	return p
+}
+
+func TestCheckClean(t *testing.T) {
+	var out, errb bytes.Buffer
+	code := run([]string{"check", "--config", writeConfig(t, serve(t, false), serve(t, false)), "--plain"}, &out, &errb)
+	if code != 0 {
+		t.Fatalf("exit %d, want 0\n%s%s", code, out.String(), errb.String())
+	}
+	if !strings.Contains(out.String(), "No fault found") {
+		t.Errorf("output lacks the clean verdict:\n%s", out.String())
+	}
+}
+
+func TestCheckFault(t *testing.T) {
+	var out, errb bytes.Buffer
+	// Flags after the target name must still be parsed.
+	code := run([]string{"--config", writeConfig(t, serve(t, true), serve(t, false)), "cdn", "--plain", "--no-controls"}, &out, &errb)
+	if code != 1 {
+		t.Fatalf("exit %d, want 1\n%s%s", code, out.String(), errb.String())
+	}
+	if !strings.Contains(out.String(), "Verdict") || !strings.Contains(out.String(), "stalled") {
+		t.Errorf("output:\n%s", out.String())
+	}
+}
+
+func TestUsageErrors(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	t.Setenv("SUDO_USER", "")
+	for _, args := range [][]string{{"check", "-n", "64"}, {"check", "--repeat", "2", "--every", "1s"}, {"bogus-command-or-target"}} {
+		var out, errb bytes.Buffer
+		if code := run(args, &out, &errb); code != 2 {
+			t.Errorf("%v: exit %d, want 2", args, code)
+		}
+	}
+}
+
+func TestTargets(t *testing.T) {
+	var out, errb bytes.Buffer
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	if code := run([]string{"targets"}, &out, &errb); code != 0 || !strings.Contains(out.String(), "debian-fastly") {
+		t.Errorf("exit %d\n%s%s", code, out.String(), errb.String())
+	}
+}
