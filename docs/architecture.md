@@ -46,7 +46,8 @@ named, plus one control and the ping targets when you named some.
    that cannot be used (an HTTP error status, no Range support, an object
    too small) and saying why. A network error during the check, such as a
    transfer that breaks, may be the fault itself: that family is kept and
-   probed, with a note. Read the gateway and optics plugins.
+   probed, with a note. A `tcp_connect` check is skipped, with a note, in a
+   family its host has no address in. Read the gateway and optics plugins.
    Ping each group's ping target for 3 seconds to get an idle baseline, at
    56 bytes and at 1472 bytes with Don't Fragment.
 2. **Batches.** One target at a time, so batches do not compete for the
