@@ -256,7 +256,7 @@ func TestRefusedRetestIsDropped(t *testing.T) {
 			t.Errorf("refused re-test kept: %+v", rt)
 		}
 	}
-	if ev := strings.Join(rep.Result.Verdicts[0].Evidence, "\n"); !strings.Contains(ev, "seen in one batch only") {
+	if ev := strings.Join(rep.Result.Verdicts[0].Evidence, "\n"); !strings.Contains(ev, "not repeated on the same target") {
 		t.Errorf("evidence = %q; a refused re-test must not count as a reproduction", ev)
 	}
 }

@@ -138,8 +138,9 @@ other content networks were clean or nothing was. Then:
 ### The confidence cap
 
 One bad batch is capped at medium: a verdict is lowered from high to medium
-unless some group it names repeated, and the evidence then says "seen in one
-batch only; run again with --repeat to confirm". A group repeated when:
+unless some group it names repeated, and the evidence then says "not
+repeated on the same target; run again with --repeat to confirm". A group
+repeated when:
 
 - two bad batches belong to the **same stream** (target, direction and
   family). One bad batch on each of two targets is not a repeat; or
