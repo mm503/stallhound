@@ -183,7 +183,12 @@ func raise(conf string, by int) string {
 // first that matches gives the verdict.
 func (s *state) diagnose(group string) Verdict {
 	all := s.window(true)
-	gs := s.groupStats(false) // excludes batches taken while the queue was full
+	// Comparisons leave out batches taken while the queue was full, unless
+	// every batch was: then there is nothing else to compare.
+	gs := s.groupStats(false)
+	if len(gs) == 0 {
+		gs = s.groupStats(true)
+	}
 
 	// The suspect group's own batches.
 	var mine, mineBad []*batchSum
