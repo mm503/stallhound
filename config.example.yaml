@@ -35,10 +35,13 @@ targets:
   #   kind: http_parallel
   #   url: https://ghcr.io/v2/cloudnative-pg/postgresql/blobs/sha256:<digest>
   #   auth: ghcr_anonymous
-  - name: cloudfront-example
-    group: cloudfront
-    kind: http_parallel
-    url: https://example.com/a-stable-public-object-of-20MiB-or-more
+  #
+  # A target on another content network (replace the URL with a stable public
+  # object of 20 MiB or more that honours Range requests):
+  # - name: cloudfront-example
+  #   group: cloudfront
+  #   kind: http_parallel
+  #   url: https://example.com/a-stable-public-object-of-20MiB-or-more
 
 # Optional plugins. Each one needs something outside this computer, and none
 # has been checked against real hardware yet.

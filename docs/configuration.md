@@ -1,8 +1,27 @@
 # Configuration
 
-One YAML file; `deploy/config.example.yaml` is a working starting point.
-Everything has a default except `targets`. Unknown keys are rejected, so a
-typo fails at start-up instead of being ignored.
+stallhound needs no configuration: the built-in targets are compiled in. A
+config file lets you add targets, replace built-in ones, tune the
+thresholds and turn on plugins. [`config.example.yaml`](../config.example.yaml)
+is a working starting point.
+
+## The file
+
+stallhound reads the first of these that exists:
+
+1. The file named by `--config FILE`. A missing file is an error.
+2. `$XDG_CONFIG_HOME/stallhound/config.yaml`
+3. `~/.config/stallhound/config.yaml`
+
+It is the same on Linux and macOS, and a missing default file is fine. Under
+`sudo`, stallhound uses the home directory of the user who ran `sudo`
+(`SUDO_USER`) and ignores `XDG_CONFIG_HOME`, so `sudo stallhound` reads the
+same file as `stallhound`. `stallhound targets` and the final screen show
+which file was used.
+
+Everything has a default. Unknown keys are rejected, so a typo fails at
+start-up instead of being ignored. Keys of the old background agent are
+rejected by name (see the end of this page).
 
 Sizes accept `KiB`, `MiB`, `GiB` (and `KB`, `MB`, `GB`). Durations use Go
 syntax (`100ms`, `15m`, `2h`) plus `d` for days; a bare number is seconds.
@@ -11,25 +30,15 @@ syntax (`100ms`, `15m`, `2h`) plus `d` for days; a bare number is seconds.
 
 | Key | Default | Meaning |
 | --- | --- | --- |
-| `host_label` | the hostname | Name of this probe host in records and reports |
-| `listen` | `:9799` | Address for metrics and the HTTP endpoints |
-| `data_dir` | `/var/lib/stallhound` | Where records, evidence and state are written |
-| `ipv6` | `true` | `false` drops IPv6 from every target's `families` and keeps the M-Lab test connections on IPv4. A target whose `families` lists only `ipv6` is then rejected. With `true`, a family the host has no route for is still skipped at start-up |
+| `builtin_targets` | `true` | `false` turns the built-in targets off, so only the targets in the file run. A target in the file with the name of a built-in one replaces it |
+| `ipv6` | `true` | `false` drops IPv6 from every target's `families` and keeps the M-Lab test connections on IPv4. A target whose `families` lists only `ipv6` is then rejected. With `true`, a family the computer has no route for is still skipped, and the run says so |
 | `asn_lookup` | `cymru` | `cymru` looks up each edge IP's ASN through Team Cymru's DNS service (only edge IPs are sent); `off` disables it |
-| `peers` | none | Base URLs of other stallhound hosts on the LAN, e.g. `http://n100.lan:9799` |
-
-## `budget`
-
-| Key | Default | Meaning |
-| --- | --- | --- |
-| `daily_bytes` | `30GiB` | Transfer probes pause for the rest of the day when this is reached |
-| `quiet_hours` | none | `"HH:MM-HH:MM"` local time; transfer probes are skipped inside it. May span midnight |
 
 ## `sampling`
 
 | Key | Default | Meaning |
 | --- | --- | --- |
-| `tcp_info_interval` | `100ms` | How often each connection's `TCP_INFO` is read |
+| `tcp_info_interval` | `100ms` | How often each connection's kernel TCP statistics are read |
 
 ## `classify`
 
@@ -45,80 +54,66 @@ syntax (`100ms`, `15m`, `2h`) plus `d` for days; a bare number is seconds.
 
 | Key | Default | Meaning |
 | --- | --- | --- |
-| `enabled` | `true` | Run the rolling packet capture |
 | `interface` | the default-route interface | Interface to capture on |
 | `port_range` | `47000-47999` | Local source ports reserved for probe connections. At least 64 ports, inside 1024-65535. Keep other software off this range |
-| `window` | `60s` | How much history the ring keeps |
-| `tail` | `30s` | How long a dump keeps collecting after its trigger |
-| `max_bytes` | `64MiB` | Memory cap of the ring |
 | `snap_len` | `128` | Bytes kept per packet |
-| `zip` | `false` | Zip each finished bundle and remove its directory |
+
+The packet ring is held in memory and sized for one run, so its window and
+size are not settings.
 
 ## `context`
 
 | Key | Default | Meaning |
 | --- | --- | --- |
-| `interface` | the default-route interface | Interface whose counters are read |
-| `wan_capacity_mbps` | that interface's link speed | Capacity used for the WAN load ratio and for a batch's self-load |
-| `every` | `60s` | Sampling interval |
+| `interface` | the default-route interface | Interface the link type is read from |
+| `wan_capacity_mbps` | the link speed on Linux; unknown on macOS | Your real bottleneck. A batch whose flows together fill it has its own congestion loss discounted (see [Diagnosis](diagnosis.md#a-batch-that-fills-the-wan-by-itself)) |
 
-The WAN load ratio comes from this host's own interface counters. It is a
-fair proxy when the host is the main traffic source and a weak one otherwise;
-set `wan_capacity_mbps` to the real bottleneck (for example 2500 for a
-2.5GbE WAN port).
+Set `wan_capacity_mbps` to your line's speed, for example 2500 for a 2.5GbE
+WAN port. With the Linux default it only works when the computer's own link
+is the bottleneck, and on macOS there is no default.
 
-Set it even when this host is not the main traffic source. A batch whose
-flows together fill this capacity has its own congestion loss discounted
-(see [Diagnosis](diagnosis.md#a-batch-that-fills-the-wan-by-itself)). With the
-link-speed default, that only works when the host's link is the bottleneck,
-and the agent logs a warning at start-up.
-
-## `dns` and `retention`
+## `dns`
 
 | Key | Default | Meaning |
 | --- | --- | --- |
-| `dns.public_resolver` | `1.1.1.1:53` | The fixed public resolver compared against the system resolver |
-| `retention.records_days` | `90` | Days of JSONL records kept |
-| `retention.evidence_days` | `30` | Days of evidence bundles kept |
-| `retention.evidence_bytes` | `2GiB` | Size cap of the evidence directory |
+| `public_resolver` | `1.1.1.1:53` | The fixed public resolver compared against the system resolver |
 
 ## `targets`
 
-Every target needs a unique `name` and a `kind`. `group` names the CDN or
-network it belongs to; the group `control` is special: it marks non-CDN
-servers on other networks, and verdicts compare suspect groups against it.
-Configure at least one control target and, ideally, two.
+Every target needs a unique `name` and a `kind`. `group` names the content
+network or provider it belongs to; the group `control` is special: it marks
+independent test servers on other networks, and verdicts compare suspect
+groups against it. `stallhound targets` lists what will run and where each
+target came from.
 
 | Key | Applies to | Default | Meaning |
 | --- | --- | --- | --- |
 | `name` | all | required | Unique name |
 | `kind` | all | required | One of the kinds below |
-| `group` | all | `ungrouped` (`service` for `tcp_connect`, `mlab` for `ndt7`) | CDN or network group |
+| `group` | all | `ungrouped` (`service` for `tcp_connect`, `mlab` for `ndt7`) | Content network or provider group |
 | `families` | all but `ndt7` | `[ipv4, ipv6]`, or `[ipv4]` with `ipv6: false` | IP families to probe, as separate batches |
-| `every` | all but `icmp` | per kind | Interval between runs |
-| `jitter` | transfer probes | per kind | Random extra delay added to each interval |
 | `url` | `http_parallel`, `http_long`, `upload` | required | `http://` or `https://` |
 | `auth` | `http_parallel`, `http_long` | none | `ghcr_anonymous`: fetch an anonymous pull token for a `https://ghcr.io/v2/<repo>/blobs/<digest>` URL |
-| `flows` | `http_parallel` | `8` | Connections per batch |
-| `range` | `http_parallel` | `20MiB` | Bytes requested per connection |
+| `flows` | `http_parallel` | `8` | Connections per batch (`-n` overrides it) |
+| `range` | `http_parallel` | `20MiB` | Bytes requested per connection (`--size` overrides it) |
 | `timeout` | `http_parallel`, `upload`, `tcp_connect` | `15s`, `30s`, `5s` | Per-connection deadline |
 | `duration` | `http_long` | `60s` | How long the connection is held |
 | `rate_mbps` | `http_long` | `200` | Download rate cap |
-| `size` | `upload` | `20MiB` | Bytes posted |
+| `size` | `upload` | `20MiB` | Bytes posted (`--size` overrides it) |
 | `addr` | `icmp`, `tcp_connect` | required | Host for `icmp`; `host:port` for `tcp_connect` |
 | `rate` | `icmp` | `5` | Echoes per second, shared between the 56-byte and 1472-byte sizes |
 | `tls` | `tcp_connect` | on for port 443 | Force or skip the TLS handshake |
 
 ### Kinds
 
-| Kind | Default schedule | What it does |
+| Kind | In a check | What it does |
 | --- | --- | --- |
-| `http_parallel` | every 15 min, up to 2 min jitter | `flows` connections, each a Range request for the first `range` bytes, spread across the resolved edge IPs |
-| `http_long` | every 30 min, up to 2 min jitter | One connection held for `duration` at `rate_mbps` |
-| `upload` | every 30 min, up to 2 min jitter | HTTP POST of `size` bytes to a sink |
-| `ndt7` | every 2 h, up to 5 min jitter | M-Lab NDT download and upload; records the server's own retransmission ratio |
-| `icmp` | continuous, 30 s windows | Echo at 56 and 1472 bytes (1452 over IPv6), Don't Fragment set on the large size |
-| `tcp_connect` | every 10 s | Full TCP connect, plus TLS where applicable, alternating families |
+| `http_parallel` | One batch per target and family, `--repeat` times | `flows` connections, each a Range request for the first `range` bytes, spread across the resolved edge IPs |
+| `http_long` | With `--long` | One connection held for `duration` at `rate_mbps` |
+| `upload` | After the downloads, unless `--no-up` | HTTP POST of `size` bytes to a sink |
+| `ndt7` | With `--ndt7` | M-Lab NDT download and upload. The run prints the speeds; the server's retransmission ratio is measured but not used in the verdict |
+| `icmp` | Before and during the batches of its `group` | Echo at 56 and 1472 bytes (1452 over IPv6), Don't Fragment set on the large size. Gives the idle baseline, then the latency and loss under load |
+| `tcp_connect` | Once per family, alongside the first download batch | Full TCP connect, plus TLS where applicable |
 
 Download targets must be a stable object of at least `range` bytes that
 honours Range requests. An object that ignores Range is accepted only when
@@ -126,37 +121,60 @@ its URL bounds it to about `range` bytes, as
 `speed.cloudflare.com/__down?bytes=20971520` does.
 
 Redirects and tokens are resolved once per batch, before the measured
-connections open, so each flow is a single connection to the CDN edge.
+connections open, so each flow is a single connection to the content
+network's edge.
+
+### Naming targets on the command line
+
+`stallhound NAME` runs a configured or built-in target by name, and
+`stallhound URL` makes an ad-hoc `http_parallel` target in group `adhoc`.
+When you name targets, stallhound adds one control target so the verdict
+has a comparison (`--no-controls` turns that off) and the ping targets for
+the latency baseline.
 
 ### Rate limits
 
 Anycast resolvers and CDNs rate-limit SYN and ICMP bursts, and a probe that
-trips those limits reports loss that does not exist. The agent refuses a
-target whose schedule exceeds:
+trips those limits reports loss that does not exist. stallhound refuses a
+target or option that breaks them:
 
-| Kind | Limit |
+| What | Limit |
 | --- | --- |
-| `icmp` | `rate` above 5 per second |
-| `tcp_connect` | `every` below 10 s |
-| `http_parallel` | `flows` above 16, or `every` below 5 min |
-| `http_long`, `upload` | `every` below 5 min |
-| `ndt7` | `every` below 30 min |
+| `icmp` target | `rate` above 5 per second |
+| `http_parallel` target, or `-n` | more than 16 flows per batch |
+| `--every` | below 15 s between repeats of one target |
+
+Each `tcp_connect` target connects once per family per run.
 
 ## `plugins`
 
-All optional. Each depends on something outside the probe host.
+All optional. Each depends on something outside this computer, and none has
+been checked against real hardware.
 
 | Plugin | Keys | What it adds |
 | --- | --- | --- |
-| `wan_capture` | `ssh` (e.g. `admin@pfsense.lan`), `interface` (the firewall's WAN interface), `seconds` (default 30) | Runs `tcpdump` on the firewall over SSH during a capture, writes `wan.pcap`, and records where loss first appears |
-| `gateway` | `ssh`, `command` (default `pfSsh.php playback gatewaystatus`) | Reads gateway status every `context.every`; a status change is recorded as a `failover` event |
-| `alt_path` | `source_ip` | A second address on this host that the firewall routes out the backup WAN; used by the alternate-path re-test |
-| `optics` | `kind` (default `bgw320_http`; accepted but not used yet), `url`, `rx_pattern`, `tx_pattern`, `low_threshold` (default 0.5) | Scrapes optical receive and transmit power from the ISP gateway's status page every 5 context readings |
+| `wan_capture` | `ssh` (e.g. `admin@pfsense.lan`), `interface` (the router's WAN interface), `seconds` (default 30) | Runs `tcpdump` on the router over SSH during a follow-up and records where loss first appears |
+| `gateway` | `ssh`, `command` (default `pfSsh.php playback gatewaystatus`) | Reads gateway status before and after the run; a change is treated as a failover |
+| `alt_path` | `source_ip` | A second address on this computer that the router routes out the backup WAN; used by the backup-WAN re-test |
+| `optics` | `kind` (default `bgw320_http`; accepted but not used yet), `url`, `rx_pattern`, `tx_pattern`, `low_threshold` (default 0.5) | Reads optical receive power from the ISP gateway's status page once, at the start of the run |
 
-The SSH plugins run `ssh -o BatchMode=yes`, so the service user needs a key
-the firewall accepts and the firewall's host key in `known_hosts`.
+The SSH plugins run `ssh -o BatchMode=yes`, so you need a key the router
+accepts and its host key in `known_hosts`. A plugin that fails is listed as
+skipped, with the reason.
 
 The optics defaults target an AT&T BGW320 at
 `http://192.168.1.254/cgi-bin/broadbandstatistics.ha`. The page
 layout and its units are not verified; each pattern is a regular expression
 whose first capture group is the number, and you may need to adjust it.
+
+## Keys that are refused
+
+These belonged to the old background agent. stallhound rejects them with
+"is a setting of the old background agent; remove it":
+
+| Where | Keys |
+| --- | --- |
+| top level | `host_label`, `listen`, `data_dir`, `budget`, `retention`, `peers` |
+| `capture` | `enabled`, `window`, `tail`, `max_bytes`, `zip` |
+| `context` | `every` |
+| each target | `every`, `jitter` |

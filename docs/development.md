@@ -16,15 +16,22 @@ make test
 make vet
 ```
 
-`make vet` vets for the host and for Linux; run it before every commit,
-because Linux-only files are not compiled on macOS otherwise. `make linux`
-cross-compiles static amd64 and arm64 binaries into `dist/`.
+`make vet` vets for the host, for Linux and for macOS; run it before every
+commit, because the files for the other system are not compiled otherwise.
+`make dist` cross-compiles static binaries (`CGO_ENABLED=0`) for
+linux/amd64, linux/arm64, darwin/arm64 and darwin/amd64 into `dist/`.
+`make linux` builds only the two Linux ones.
 
-## Testing on real Linux from macOS
+CI runs `make vet`, `make test` and `make dist` on Ubuntu, and `go test ./...`
+on a macOS runner, so both systems' native code is tested.
 
-The sampler and capture code only runs on Linux. With Docker available,
-cross-compile the test binaries and run them in a container, which needs no
-Go toolchain inside it:
+## Testing on both systems
+
+On a Mac, the darwin-tagged tests (`sampler_darwin_test.go`,
+`icmp_darwin_test.go`, `link_darwin_test.go`, `capture_darwin_test.go`) run
+natively with `make test`. The Linux-tagged tests do not, and need a Linux
+container. With Docker available, cross-compile the test binaries and run
+them in a container, which needs no Go toolchain inside it:
 
 ```bash
 CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go test -c -o /tmp/sh/tcpinfo.test ./internal/tcpinfo/
@@ -34,56 +41,70 @@ CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go test -c -o /tmp/sh/tcpinfo.test ./inter
 docker run --rm -v /tmp/sh:/t:ro debian:trixie /t/tcpinfo.test -test.v
 ```
 
-Use `GOARCH=amd64` on an Intel host. To run the whole agent the same way,
-build the binary into the mounted directory and start it with a small
-configuration; the container's default capabilities include `NET_RAW`.
+Use `GOARCH=amd64` on an Intel host. To run the whole tool the same way,
+build the binary into the mounted directory and run `stallhound --plain`
+in the container; its default capabilities include `NET_RAW`, so ping,
+traceroute and capture work there.
+
+A real check against the public servers is `go run ./cmd/stallhound --plain`.
+Tests never probe public hosts.
 
 ## What the tests cover
 
 | Package | Covered |
 | --- | --- |
-| `tcpinfo` | Derived metrics from synthetic series; absent fields; on Linux, a live socket and a short kernel struct |
+| `tcpinfo` | Derived metrics from synthetic series; absent fields; a live loopback socket on Linux and on macOS |
 | `classify` | Every class rule, including the motivating connection |
-| `config` | The example configuration, sizes, rate-limit refusals, rejected input |
-| `probe` | A batch against a local server where one connection stalls; failure kinds; upload; the budget |
-| `evidence` | The BPF filter on the VM, the ring and dump, gap analysis, capture comparison |
-| `diagnose` | The motivating replay, the WAN-capture upgrade, episode close, and one scenario for each of patterns 2, 4, 5, 6, 7, 8, 9, 10, 11 and 13 |
-| `report` | The motivating report's finding, tables and wording |
+| `config` | The example configuration, built-in merging, config paths, sizes, rate-limit refusals, refused agent keys |
+| `probe` | A batch against a local server where one connection stalls; failure kinds; upload; the watcher; follow-ups; ping, the macOS Don't Fragment ping and link detection |
+| `evidence` | The BPF filter on the VM, the ring, gap analysis, capture comparison, the macOS BPF reader |
+| `assess` | The motivating incident, the WAN-capture upgrade, the confidence cap, and one scenario for each of the patterns 2, 4, 6, 7, 8, 9, 10 and 11 and the shaper hint |
+| `run` | Plans, batches, follow-ups, refusals and Ctrl-C against loopback servers |
+| `ui` | The plain output and the final screen as golden files; the live view's rows, width and collapse |
+| `cmd/stallhound` | `check` end to end against loopback servers, with exit codes 0 and 1 |
 
-Not covered by tests: `agent`, `metrics`, `plugins`, the `ndt7` and ICMP
-probes, the traceroute, and the SSH-based WAN capture. Patterns 3 and 12 have
-no scenario test.
+Not covered by tests: the `plugins`, the `ndt7` probe, the traceroute, and
+the SSH-based WAN capture. Patterns 12 and 13 have no scenario test.
+
+## Golden files
+
+`internal/ui/testdata/*.golden` hold the expected plain output and final
+screens. After changing the wording or layout, rewrite them and review the
+diff:
+
+```bash
+go test ./internal/ui -update
+```
 
 ## The motivating data
 
-`internal/sim` builds the December 2026 incident: one of eight parallel
-downloads from a Fastly edge stalls with a 29% out-of-order ratio while its
-siblings, Cloudflare and the controls stay clean. `testdata/motivating/` is
-that data as JSONL. Regenerate it after changing the record format:
-
-```bash
-STALLHOUND_UPDATE_TESTDATA=1 go test ./internal/sim/
-```
+`internal/sim` builds the December 2026 incident as Go data: one of eight
+parallel downloads from a Fastly edge stalls with a 29% out-of-order ratio
+while its siblings, Cloudflare and the controls stay clean. The assess tests
+use it, and it must keep giving pattern 1 at medium (and high with a WAN
+capture showing the loss).
 
 ## Adding a probe kind
 
 1. Add the kind constant, its defaults and its validation in
    `internal/config/config.go`, and a rate limit in `RateLimitViolation`.
 2. Implement it in `internal/probe`. Open connections with `Env.Dial` (or
-   `Env.RunFlow` for HTTP) so they are sampled, counted against the budget
-   and visible to the capture ring.
+   `Env.RunFlow` for HTTP) so they are sampled, counted and visible to the
+   capture ring.
 3. Return `record.Conn` values and classify them with `classify.Batch`.
-4. Schedule it in `agent.Run` and `agent.runHeavy`.
+4. Pick it in `run.MakePlan` and run it from `run.Runner.Run`.
 5. Document it in [Configuration](configuration.md).
 
 ## Adding or changing a diagnosis rule
 
-1. If the rule needs a new signal, collect it in `summarize` (per batch) or
-   `AddObs` (per observation) in `internal/diagnose/engine.go`.
-2. Add the rule to `diagnose` in `rules.go`. Order matters: specific rules go
-   before general ones, and pattern 1 stays last before the fallback.
-3. Add a scenario to `engine_test.go` using the `run` and `expect` helpers,
-   and check that `TestMotivatingReplay` still yields pattern 1 at medium.
+1. If the rule needs a new signal, collect it in `summarize` in
+   `internal/assess/summary.go`, or add it to `assess.Run`.
+2. Add the rule to `diagnose` in `internal/assess/rules.go`. Order matters:
+   specific rules go before general ones, and pattern 1 stays last before the
+   fallback.
+3. Add a scenario to `assess_test.go` using the `rounds` and `expect`
+   helpers, and check that `TestMotivatingAssess` still yields pattern 1 at
+   medium and `TestWANCaptureRaisesConfidence` yields high.
 4. Update the table in [Diagnosis](diagnosis.md).
 
 ## Conventions
@@ -92,7 +113,7 @@ STALLHOUND_UPDATE_TESTDATA=1 go test ./internal/sim/
   (`feat:`, `fix:`, `docs:`, `ci:` ...), so a changelog and version can be
   derived from them.
 - A value the kernel or a probe did not report is a nil pointer or an absent
-  JSON field, never zero.
-- The engine takes time from its inputs, never from the clock.
-- Anything shown to an ISP (the report, `summary.md`) avoids firewall and CDN
-  jargon.
+  field, never zero.
+- `assess.Assess` takes no clock: it works from its input alone.
+- Anything shown to an ISP (the final screen, the docs) avoids firewall and
+  CDN jargon.
