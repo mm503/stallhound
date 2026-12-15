@@ -75,22 +75,19 @@ type Result struct {
 func (r Result) Fault() bool { return len(r.Verdicts) > 0 }
 
 // Assess applies the rule table to every group with a bad batch, merges
-// verdicts that name the whole connection, and adds suggestions.
+// verdicts that name the whole connection, and adds suggestions. A verdict
+// none of whose groups reproduced is capped at medium.
 func Assess(r Run, th config.Classify) Result {
 	s := newState(r, th)
 	var res Result
+	var repro []bool           // per verdict: some group of it reproduced
 	merged := map[string]int{} // pattern|segment -> index, for whole-connection patterns
 	for _, g := range s.badGroups() {
 		v := s.diagnose(g)
-		if !s.reproduced(g) {
-			if v.Confidence == High {
-				v.Confidence = Medium
-			}
-			v.Evidence = append(v.Evidence, "seen in one batch only; run again with --repeat to confirm")
-		}
 		key := fmt.Sprintf("%d|%s", v.Pattern, v.Segment)
 		if i, ok := merged[key]; ok {
 			res.Verdicts[i].Groups = append(res.Verdicts[i].Groups, g)
+			repro[i] = repro[i] || s.reproduced(g)
 			continue
 		}
 		v.Groups = []string{g}
@@ -98,6 +95,15 @@ func Assess(r Run, th config.Classify) Result {
 			merged[key] = len(res.Verdicts)
 		}
 		res.Verdicts = append(res.Verdicts, v)
+		repro = append(repro, s.reproduced(g))
+	}
+	for i := range res.Verdicts {
+		if v := &res.Verdicts[i]; !repro[i] {
+			if v.Confidence == High {
+				v.Confidence = Medium
+			}
+			v.Evidence = append(v.Evidence, "seen in one batch only; run again with --repeat to confirm")
+		}
 	}
 	if len(res.Verdicts) == 0 {
 		if v, ok := s.bufferbloat(); ok {
@@ -110,16 +116,19 @@ func Assess(r Run, th config.Classify) Result {
 }
 
 // reproduced reports whether a group's fault showed more than once: in two
-// bad batches, in a follow-up re-test, or in a capture that placed the loss.
+// bad batches of one stream (target, direction and family), in a follow-up
+// re-test, or in a capture that placed the loss. One bad batch on each of
+// two targets is not a repeat.
 func (s *state) reproduced(group string) bool {
-	n := 0
+	type stream struct{ target, direction, family string }
+	n := map[stream]int{}
 	for i := range s.batches {
-		if s.batches[i].group == group && s.batches[i].isBad() {
-			n++
+		if b := &s.batches[i]; b.group == group && b.isBad() {
+			k := stream{b.target, b.direction, b.family}
+			if n[k]++; n[k] >= 2 {
+				return true
+			}
 		}
-	}
-	if n >= 2 {
-		return true
 	}
 	for _, r := range s.retests {
 		if r.Group == group && r.Bad > 0 {

@@ -232,3 +232,58 @@ func TestSelfCongestionIsNotLoss(t *testing.T) {
 		t.Error("a stalled flow in a saturating batch gave no verdict")
 	}
 }
+
+// When every batch ran with the queue full there is nothing unloaded to
+// compare with, so pattern 4 must not claim the fault; a later rule does.
+func TestAllLoadedIsNotBufferbloat(t *testing.T) {
+	res := assess.Assess(rounds(3,
+		round{"ghcr-blob", "fastly", "ipv4", "185.199.109.154", 180, sim.Flows(8, 1, sim.Stuck)},
+		round{"leaseweb-dal", config.ControlGroup, "ipv4", "108.59.15.1", 180, sim.Flows(8, 0, sim.OK)}), th)
+	for _, v := range res.Verdicts {
+		if v.Pattern == 4 {
+			t.Fatalf("pattern 4 with no unloaded batches to compare: %v", v.Evidence)
+		}
+	}
+	// Every batch is loaded, so the clean control is not a comparison either.
+	expect(t, res, 1, assess.SegISPOrInterconnect, assess.Low)
+}
+
+// One bad batch on each of two targets of the same group is not a repeat:
+// streams are per target, direction and family.
+func TestTwoTargetsOneBadEachIsNotARepeat(t *testing.T) {
+	res := assess.Assess(rounds(1,
+		round{"ghcr-blob", "fastly", "ipv4", "185.199.109.154", 0, sim.Flows(8, 1, sim.Stuck)},
+		round{"debian-fastly", "fastly", "ipv4", "151.101.2.132", 0, sim.Flows(8, 1, sim.Stuck)},
+		control), th)
+	v := expect(t, res, 1, assess.SegISPOrInterconnect, assess.Medium)
+	if !strings.Contains(strings.Join(v.Evidence, "\n"), "--repeat") {
+		t.Errorf("evidence does not point at --repeat: %v", v.Evidence)
+	}
+}
+
+// A merged run-wide verdict is not capped when one of its groups reproduced.
+func TestMergedVerdictUncappedWhenOneGroupRepeats(t *testing.T) {
+	r := rounds(3,
+		round{"ghcr-blob", "fastly", "ipv4", "185.199.109.154", 0, sim.Flows(8, 3, lossy)},
+		round{"leaseweb-dal", config.ControlGroup, "ipv4", "108.59.15.1", 0, sim.Flows(8, 3, lossy)})
+	r.Batches = append(r.Batches, assess.Batch{Conns: sim.Batch(100, sim.Start.Add(5*time.Minute),
+		"cloudflare-down", "cloudflare", "ipv4", "162.159.140.220", sim.Flows(8, 2, lossy)...)})
+	r.OpticsRx, r.OpticsLow = new(0.189), new(0.5)
+	res := assess.Assess(r, th)
+	v := expect(t, res, 2, assess.SegAccess, assess.High)
+	if len(v.Groups) != 3 || len(res.Verdicts) != 1 {
+		t.Errorf("want one pattern 2 verdict for 3 groups; got %d verdicts, groups %v", len(res.Verdicts), v.Groups)
+	}
+	if strings.Contains(strings.Join(v.Evidence, "\n"), "--repeat") {
+		t.Errorf("reproduced merged verdict still asks for --repeat: %v", v.Evidence)
+	}
+}
+
+// Loss on loaded pings is the queue, not the path: the idle series decides.
+func TestLoadedPingLossIgnoredWhenIdleExists(t *testing.T) {
+	r := motivating()
+	for range 4 {
+		r.Pings = append(r.Pings, assess.Ping{Target: "icmp", Size: 56, Loaded: true, Loss: 0.5})
+	}
+	expect(t, assess.Assess(r, th), 1, assess.SegISPOrInterconnect, assess.Medium)
+}

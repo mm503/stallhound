@@ -18,10 +18,9 @@ const (
 )
 
 type batchSum struct {
-	t                     time.Time
 	target, group, family string
-	direction, probe      string
-	total, bad, reset     int
+	direction             string
+	total, bad            int
 	highOOO, oooKnown     int
 	oooBadSum             float64
 	oooBadN               int
@@ -31,7 +30,6 @@ type batchSum struct {
 	edges                 map[string]*[2]int // edge -> {total, bad}
 	inflation             *float64
 	flush                 bool
-	worst                 *record.Conn
 }
 
 func (b *batchSum) isBad() bool { return float64(b.bad) > badShareOpen*float64(b.total) || b.flush }
@@ -89,20 +87,11 @@ func (s *state) badGroups() []string {
 	return out
 }
 
-func classRank(c string) int {
-	for i, k := range record.Classes {
-		if k == c {
-			return i
-		}
-	}
-	return len(record.Classes)
-}
-
 func (s *state) summarize(b Batch) batchSum {
 	conns := b.Conns
 	c0 := conns[0]
-	sum := batchSum{t: c0.TS, target: c0.Target, group: c0.Group, family: c0.Family, direction: c0.Direction,
-		probe: c0.Probe, edges: map[string]*[2]int{}, inflation: b.InflationMs}
+	sum := batchSum{target: c0.Target, group: c0.Group, family: c0.Family, direction: c0.Direction,
+		edges: map[string]*[2]int{}, inflation: b.InflationMs}
 	established, estReset := 0, 0
 	var firstEnd, lastEnd time.Time
 	for _, c := range conns {
@@ -110,9 +99,6 @@ func (s *state) summarize(b Batch) batchSum {
 		bad := record.IsBad(c.Class)
 		if bad {
 			sum.bad++
-		}
-		if c.Class == record.ClassReset {
-			sum.reset++
 		}
 		if c.ConnectMs != nil {
 			established++
@@ -166,12 +152,6 @@ func (s *state) summarize(b Batch) batchSum {
 			ed[0]++
 			if bad {
 				ed[1]++
-			}
-		}
-		if bad || c.Class == record.ClassReset {
-			if sum.worst == nil || classRank(c.Class) < classRank(sum.worst.Class) ||
-				c.Class == sum.worst.Class && c.GoodputMbps < sum.worst.GoodputMbps {
-				sum.worst = c
 			}
 		}
 	}
