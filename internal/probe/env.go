@@ -37,6 +37,9 @@ type Env struct {
 	// WANCapacityMbps is the WAN capacity used for load ratios; 0 when
 	// unknown.
 	WANCapacityMbps float64
+	// Watch, when set, is told about every flow connection as it opens.
+	// It is called from the flow's goroutine and must not block.
+	Watch func(FlowStart)
 
 	portMu   sync.Mutex
 	nextPort int
