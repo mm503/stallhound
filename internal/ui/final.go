@@ -7,6 +7,7 @@ import (
 	"text/tabwriter"
 
 	"github.com/mm503/stallhound/internal/config"
+	"github.com/mm503/stallhound/internal/probe"
 	"github.com/mm503/stallhound/internal/record"
 	"github.com/mm503/stallhound/internal/run"
 )
@@ -17,7 +18,7 @@ func Final(w io.Writer, rep *run.Report, color, verbose bool) {
 	fmt.Fprintln(w)
 	if rep.Link.Iface != "" {
 		line := fmt.Sprintf("Link      %s", rep.Link.Iface)
-		if rep.Link.Kind == "wifi" {
+		if rep.Link.Kind == probe.LinkWiFi {
 			line += "  Wi-Fi  (results include your Wi-Fi link)"
 		} else if rep.Link.Kind != "" {
 			line += "  " + rep.Link.Kind
@@ -37,15 +38,19 @@ func Final(w io.Writer, rep *run.Report, color, verbose bool) {
 	fmt.Fprintln(w)
 	tw := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
 	fmt.Fprintln(tw, "TARGET\tFAM\tCONNS\tMEDIAN\tBAD\tWORST")
+	finished := 0 // batches that say something about the path
 	for _, b := range rep.Batches {
 		if len(b.Conns) > 0 && b.Conns[0].Retest != "" {
 			continue
+		}
+		if b.Refused == 0 {
+			finished++
 		}
 		if b.Refused != 0 {
 			// The target turned some of the batch away; its connections say
 			// nothing about the path, so do not count them as bad.
 			fmt.Fprintf(tw, "%s\t%s\t%d\t%s\t%s\t\n", b.Target.Name, famName(b.Family), len(b.Conns),
-				mbs(b.Stats.MedianMbps), fmt.Sprintf("refused (HTTP %d)", b.Refused))
+				"-", fmt.Sprintf("refused (HTTP %d)", b.Refused))
 			continue
 		}
 		bad, classes, worst := 0, map[string]bool{}, -1
@@ -97,8 +102,12 @@ func Final(w io.Writer, rep *run.Report, color, verbose bool) {
 
 	fmt.Fprintln(w)
 	if !rep.Result.Fault() {
-		fmt.Fprintln(w, pal.bold("Verdict   No fault found"))
-		fmt.Fprintln(w, "          Intermittent faults can hide from one run: stallhound check --repeat 10")
+		if finished == 0 {
+			fmt.Fprintln(w, pal.bold("Verdict   No result: no batch finished"))
+		} else {
+			fmt.Fprintln(w, pal.bold("Verdict   No fault found"))
+			fmt.Fprintln(w, "          Intermittent faults can hide from one run: stallhound check --repeat 10")
+		}
 	}
 	for _, v := range rep.Result.Verdicts {
 		fmt.Fprintln(w, pal.red(pal.bold(fmt.Sprintf("Verdict   %s (pattern %d)", v.Name, v.Pattern))))

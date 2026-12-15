@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/mm503/stallhound/internal/probe"
+	"github.com/mm503/stallhound/internal/record"
 	"github.com/mm503/stallhound/internal/run"
 	"github.com/mm503/stallhound/internal/tcpinfo"
 )
@@ -31,6 +32,13 @@ type liveFlow struct {
 	src       flowSource
 	lastRx    uint64
 	lastGrow  time.Time
+	finished  time.Time // when the flow reached its size; freezes the rate
+}
+
+// pendingFlow is a flow Watch has noticed but redraw has not drawn yet.
+type pendingFlow struct {
+	batch, header string
+	flow          *liveFlow
 }
 
 type liveBatch struct {
@@ -45,12 +53,20 @@ type Live struct {
 	width int
 	pal   palette
 
-	mu      sync.Mutex
+	// pmu guards only pending and stopped, and is never held across I/O,
+	// so Watch never waits for the terminal.
+	pmu     sync.Mutex
+	pending []pendingFlow
+	stopped bool
+
+	mu      sync.Mutex // guards the rest, and serialises terminal writes
 	batches map[string]*liveBatch
 	order   []string
 	drawn   int
+	started bool
 	stop    chan struct{}
 	done    chan struct{}
+	once    sync.Once
 }
 
 func NewLive(w io.Writer, width int, color bool) *Live {
@@ -58,30 +74,58 @@ func NewLive(w io.Writer, width int, color bool) *Live {
 		stop: make(chan struct{}), done: make(chan struct{})}
 }
 
-// Watch is set as probe.Env.Watch.
+// Watch is set as probe.Env.Watch. It only queues the flow; it never waits
+// for the terminal.
 func (l *Live) Watch(f probe.FlowStart) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	b := l.batches[f.Batch]
-	if b == nil {
-		h := fmt.Sprintf("%s  %s", f.Target, famName(f.Family))
-		if f.Retest != "" {
-			h += "  [follow-up: " + f.Retest + "]"
-		}
-		b = &liveBatch{header: h}
-		l.batches[f.Batch] = b
-		l.order = append(l.order, f.Batch)
+	h := fmt.Sprintf("%s  %s", f.Target, famName(f.Family))
+	if f.Retest != "" {
+		h += "  [follow-up: " + f.Retest + "]"
 	}
-	b.flows = append(b.flows, &liveFlow{index: f.Index, remote: f.Conn.RemoteAddr().String(), want: f.Want,
-		dialStart: f.Conn.DialStart, src: f.Conn, lastGrow: time.Now()})
+	fl := &liveFlow{index: f.Index, remote: f.Conn.RemoteAddr().String(), want: f.Want,
+		dialStart: f.Conn.DialStart, src: f.Conn, lastGrow: time.Now()}
+	l.pmu.Lock()
+	defer l.pmu.Unlock()
+	if l.stopped {
+		return
+	}
+	l.pending = append(l.pending, pendingFlow{batch: f.Batch, header: h, flow: fl})
 }
 
-// Event prints a finished batch or a message above the live block.
+// drain moves queued flows into their batches. Call with l.mu held.
+func (l *Live) drain() {
+	l.pmu.Lock()
+	p := l.pending
+	l.pending = nil
+	l.pmu.Unlock()
+	for _, pf := range p {
+		b := l.batches[pf.batch]
+		if b == nil {
+			b = &liveBatch{header: pf.header}
+			l.batches[pf.batch] = b
+			l.order = append(l.order, pf.batch)
+		}
+		b.flows = append(b.flows, pf.flow)
+	}
+}
+
+func (l *Live) isStopped() bool {
+	l.pmu.Lock()
+	defer l.pmu.Unlock()
+	return l.stopped
+}
+
+// Event prints a message or a finished batch's summary line above the live
+// block. After Stop it prints the line without any live block.
 func (l *Live) Event(e run.Event) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	if l.isStopped() {
+		l.print(e)
+		return
+	}
+	l.drain()
 	l.erase()
-	writeEvent(l.w, e, l.pal)
+	l.print(e)
 	if bd, ok := e.(run.BatchDone); ok {
 		delete(l.batches, bd.Batch.ID)
 		for i, id := range l.order {
@@ -94,8 +138,46 @@ func (l *Live) Event(e run.Event) {
 	l.redraw(time.Now())
 }
 
+// print writes one event. A finished batch collapses to its summary line,
+// coloured by its worst connection.
+func (l *Live) print(e run.Event) {
+	bd, ok := e.(run.BatchDone)
+	if !ok {
+		writeEvent(l.w, e, l.pal)
+		return
+	}
+	line := batchLine(bd.Batch, bd.Ping)
+	if bd.Batch.Refused != 0 {
+		line = l.pal.yellow(line)
+	} else {
+		line = l.pal.class(worstClass(bd.Batch), line)
+	}
+	fmt.Fprintln(l.w, line)
+}
+
+// worstClass is the most severe class among a batch's connections.
+func worstClass(b *probe.Batch) string {
+	seen := map[string]bool{}
+	for _, c := range b.Conns {
+		seen[c.Class] = true
+	}
+	for _, k := range record.Classes {
+		if seen[k] {
+			return k
+		}
+	}
+	return record.ClassOK
+}
+
 // Start redraws every 200 ms until Stop.
 func (l *Live) Start() {
+	l.mu.Lock()
+	if l.started || l.isStopped() {
+		l.mu.Unlock()
+		return
+	}
+	l.started = true
+	l.mu.Unlock()
 	go func() {
 		defer close(l.done)
 		t := time.NewTicker(redrawEvery)
@@ -106,20 +188,36 @@ func (l *Live) Start() {
 				return
 			case now := <-t.C:
 				l.mu.Lock()
-				l.redraw(now)
+				if !l.isStopped() {
+					l.drain()
+					l.redraw(now)
+				}
 				l.mu.Unlock()
 			}
 		}
 	}()
 }
 
-// Stop ends redrawing and clears the live block.
+// Stop ends redrawing and clears the live block. It is safe to call more
+// than once, and without Start. Later Events print plainly and Watch is
+// ignored.
 func (l *Live) Stop() {
-	close(l.stop)
-	<-l.done
-	l.mu.Lock()
-	l.erase()
-	l.mu.Unlock()
+	l.once.Do(func() {
+		l.pmu.Lock()
+		l.stopped = true
+		l.pending = nil
+		l.pmu.Unlock()
+		close(l.stop)
+		l.mu.Lock()
+		started := l.started
+		l.mu.Unlock()
+		if started {
+			<-l.done
+		}
+		l.mu.Lock()
+		l.erase()
+		l.mu.Unlock()
+	})
 }
 
 func (l *Live) erase() {
@@ -145,15 +243,24 @@ func (l *Live) redraw(now time.Time) {
 }
 
 // row is one connection: progress bar, rate, out-of-order share, RTT, and a
-// stall timer once nothing has arrived for two seconds.
+// stall timer once nothing has arrived for two seconds. The rate freezes
+// when the flow reaches its size.
 func row(f *liveFlow, now time.Time, width int, pal palette) string {
 	rx, tx := f.src.Progress()
 	got := max(rx, tx)
 	if got > f.lastRx {
 		f.lastRx, f.lastGrow = got, now
 	}
+	complete := f.want > 0 && got >= uint64(f.want)
+	if complete && f.finished.IsZero() {
+		f.finished = now
+	}
+	end := now
+	if !f.finished.IsZero() {
+		end = f.finished
+	}
 	rate := 0.0
-	if s := now.Sub(f.dialStart).Seconds(); s > 0 {
+	if s := end.Sub(f.dialStart).Seconds(); s > 0 {
 		rate = float64(got) * 8 / s / 1e6
 	}
 	frac := 0.0
@@ -171,8 +278,16 @@ func row(f *liveFlow, now time.Time, width int, pal palette) string {
 	}
 	line := fmt.Sprintf("  #%-2d %-24s %s %10s  ooo %s  rtt %s", f.index+1, f.remote, bar(frac, barWidth), mbs(rate), ooo, rtt)
 	stalled := ""
-	if d := now.Sub(f.lastGrow); d >= stallAfter && (f.want == 0 || got < uint64(f.want)) {
+	if d := now.Sub(f.lastGrow); d >= stallAfter && !complete {
 		stalled = fmt.Sprintf("  stalled %.1fs", d.Seconds())
 	}
-	return truncate(line, width-len([]rune(stalled))) + pal.red(stalled)
+	if width > 0 {
+		stalled = truncate(stalled, width)
+		if avail := width - len([]rune(stalled)); avail > 0 {
+			line = truncate(line, avail)
+		} else {
+			line = ""
+		}
+	}
+	return line + pal.red(stalled)
 }
