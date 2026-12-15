@@ -1,5 +1,10 @@
 # stallhound — Spec: Home WAN Transfer Diagnostics Tool
 
+> **Superseded.** stallhound is now an on-demand tool for macOS and Linux. The current design is
+> [docs/superpowers/specs/2026-12-15-on-demand-check-design.md](docs/superpowers/specs/2026-12-15-on-demand-check-design.md).
+> This document describes the original background agent and is kept for its failure-pattern catalog
+> and motivating incident.
+
 
 ## Overview
 

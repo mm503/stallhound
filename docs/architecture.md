@@ -1,51 +1,71 @@
 # Architecture
 
-stallhound is one process. Probes produce connection records; the diagnosis
-engine turns records into episodes and verdicts; evidence capture runs when
-something goes wrong.
+stallhound is one process that runs once. `check` builds a plan, the runner
+carries it out and collects the results, and `assess` turns them into a
+verdict. Nothing is stored between runs.
 
 ```text
- schedules (agent)
-      │
-      ▼
-  probes ──► instrumented connection ──► TCP_INFO series ──► derived metrics
-      │            │                                             │
-      │            └─ registers its port with the capture ring   ▼
-      │                                                classify against batch
-      ▼                                                          │
- observations (ICMP, DNS, context, events)                       ▼
-      │                                             connection records (JSONL)
-      └──────────────► diagnosis engine ◄────────────────────────┤
-                            │                                    ▼
-                  episode opens / verdict changes         Prometheus metrics
-                            │
-                            ▼
-                    evidence manager ──► bundle (pcap, series, traces, re-tests)
-                            │
-                            └─ capture and re-test results feed back into the engine
+check ─► run.MakePlan ─► run.Runner.Run
+                           │ pre-flight: validate, link, privileges, idle ping
+                           │ batches (probe.Env, one target at a time) + ping under load
+                           │ upload / long / ndt7
+                           │ follow-ups: re-tests, traceroute, capture gaps
+                           ▼
+                      assess.Assess ─► run.Report ─► ui.Final
+             events ─► ui.Live / ui.Plain
 ```
 
 ## Packages
 
 | Package | Responsibility | Depends on |
 | --- | --- | --- |
-| `cmd/stallhound` | CLI: flag parsing and the subcommands | `agent`, `diagnose`, `report`, `record`, `config` |
-| `internal/config` | YAML loading, defaults, validation, rate-limit rules | — |
-| `internal/record` | The JSONL record types (`Conn`, `Obs`), the daily-rotated writer, the reader | — |
-| `internal/tcpinfo` | `Sample`, the per-connection `Sampler`, the Linux `TCP_INFO` reader, `Derive` | — |
+| `cmd/stallhound` | CLI: `check`, `targets`, `version`; flags, signals, choosing the live or plain view | `config`, `evidence`, `probe`, `run`, `ui` |
+| `internal/config` | YAML loading and the config path, built-in targets (`builtin.yaml`), defaults, validation, rate-limit rules | — |
+| `internal/record` | The in-memory record types: `Conn`, `Retest`, `Capture`, `Obs` | — |
+| `internal/tcpinfo` | `Sample`, the per-connection `Sampler`, the Linux `TCP_INFO` and macOS `TCP_CONNECTION_INFO` readers, `Derive` | — |
 | `internal/classify` | Connection class rules and batch statistics | `config`, `record` |
-| `internal/probe` | The instrumented dialer and every probe; budget; DNS and ASN lookups; context reader | `tcpinfo`, `classify`, `record`, `config` |
-| `internal/diagnose` | Rolling windows, episodes, the rule table, `Replay` | `record`, `config` |
-| `internal/evidence` | The packet ring and its filter, pcap analysis, WAN capture, re-tests, bundle writing and retention | `probe`, `record`, `config` |
+| `internal/probe` | The instrumented dialer and every probe; ping, traceroute, link detection, DNS and ASN lookups, the follow-up re-tests, the per-run refusal list and byte counter | `tcpinfo`, `classify`, `record`, `config` |
+| `internal/evidence` | The packet ring and its filter (Linux AF_PACKET, macOS BPF), pcap analysis, WAN capture | `record`, `config` |
 | `internal/plugins` | Optics scraper and firewall gateway status | `config` |
-| `internal/metrics` | Prometheus collectors | `record`, `config` |
-| `internal/report` | The ISP report | `diagnose`, `record`, `config` |
-| `internal/agent` | Schedules, HTTP endpoints, and the wiring between all of the above | everything |
-| `internal/sim` | Synthetic record sets, including the motivating incident, for tests and replay | `classify`, `record`, `config` |
+| `internal/assess` | `Assess`: the rule table, confidence, suggestions | `classify`, `config`, `record` |
+| `internal/run` | `MakePlan`, the `Runner`, follow-ups, the events and the `Report` | `assess`, `config`, `evidence`, `plugins`, `probe`, `record` |
+| `internal/ui` | The live view, the plain output and the final screen; golden-tested | `config`, `probe`, `record`, `run`, `tcpinfo` |
+| `internal/sim` | Synthetic connections, including the motivating incident, for tests | `classify`, `config`, `record` |
 
 `record` and `config` sit at the bottom: nothing they import is internal.
-The engine consumes only `record` types, which is why recorded JSONL can be
-replayed through it unchanged.
+`assess` consumes only `record` types and plain values, so a test can build
+a run by hand and assess it.
+
+## One run
+
+`run.MakePlan` picks the targets: every configured target, or the ones you
+named, plus one control and the ping targets when you named some.
+`Runner.Run` then goes through these steps:
+
+1. **Pre-flight.** Validate every HTTP target and family, dropping the ones
+   that cannot be used and saying why. Read the gateway and optics plugins.
+   Ping each group's ping target for 3 seconds to get an idle baseline, at
+   56 bytes and at 1472 bytes with Don't Fragment.
+2. **Batches.** One target at a time, so batches do not compete for the
+   link. Each batch has a ping to its group running alongside, which gives
+   the loaded latency. `tcp_connect` checks run alongside the first
+   download batch. With `--repeat`, the targets are cycled and repeats of
+   one target are at least `--every` apart. A target that answers 429 or 403
+   is skipped for the rest of the run.
+3. **Upload, long and NDT.** The upload batch, then the `http_long` transfer
+   with `--long` and the M-Lab test with `--ndt7`.
+4. **Follow-ups.** For the two targets with the most bad connections:
+   re-tests, a traceroute when raw sockets are available, and the capture
+   comparison. See [Using stallhound](usage.md#follow-up-tests).
+5. **Assess.** `assess.Assess` returns the verdicts and hints; `Run` adds the
+   suggested next commands.
+
+A batch cut short by Ctrl-C is dropped, not assessed. Pings and plugins
+that fail are listed as skipped with the reason.
+
+The runner reports progress as events (`Phase`, `BatchDone`, `Skipped`,
+`Note`) to a `Sink`. `ui.Live` and `ui.Plain` are sinks; the final screen is
+printed from the `Report` after the run.
 
 ## An instrumented connection
 
@@ -63,81 +83,79 @@ HTTP probes hand each flow its own `http.Transport` with keep-alives and
 HTTP/2 disabled, so one request is exactly one TCP connection. TLS and
 first-byte timings come from `httptrace`.
 
-### Reading `TCP_INFO`
+`Env.Watch` is how the live view sees a connection. When set, `RunFlow`
+calls it once the connection is up, with a `FlowStart` that gives access to
+`Conn.Progress` (bytes so far) and `Conn.Last` (the latest kernel sample).
+The live view polls those every 200 ms. `Watch` only queues the flow and
+never waits for the terminal, so drawing cannot slow a transfer.
 
-`tcpinfo.NewReader` does a raw `getsockopt` into `unix.TCPInfo` rather than
+### Reading TCP statistics
+
+On Linux, `tcpinfo` does a raw `getsockopt` for `TCP_INFO` rather than
 calling `unix.GetsockoptTCPInfo`, because the length the kernel returns is
 what says which fields it has. Field offsets come from `unsafe.Offsetof` on
 the `x/sys` struct, and a field whose bytes lie past the returned length is
-left absent. `Sample` stores values in a fixed array with a presence bitmask
-and writes only present fields to JSON.
+left absent.
 
-## Scheduling
+On macOS it reads `TCP_CONNECTION_INFO` with
+`unix.GetsockoptTCPConnectionInfo`. That struct has fewer fields: the
+out-of-order count is in bytes, there is no `min_rtt`, and the TCP state and
+congestion window use different units, so they are not mapped. `Derive`
+prefers the segment ratio and falls back to the byte ratio.
 
-`agent.Run` starts one goroutine per target (per family for ICMP), plus
-context, peer and housekeeping loops.
-
-- Transfer probes (`http_parallel`, `http_long`, `upload`, `ndt7`) are
-  *heavy*: `Budget.Heavy` serialises them across the whole agent, and each
-  checks `Budget.HeavyAllowed` first. Re-tests take the same lock.
-- `tcp_connect` and `icmp` run independently of that lock.
-- Each transfer loop waits a random 5 to 35 s before its first run, then
-  `every` plus up to `jitter`.
+`Sample` stores values in a fixed array with a presence bitmask. A field the
+kernel did not report is absent, never zero.
 
 ## The capture ring
 
-On Linux, `evidence.Capturer.Start` opens an AF_PACKET ring (TPACKET_V3)
-through gopacket's `afpacket`, which needs no cgo in the version used here.
+`evidence.Capturer.Start` opens the packet source: an AF_PACKET ring
+(TPACKET_V3) through gopacket's `afpacket` on Linux, and `/dev/bpf*` read
+with the `syscall` package on macOS. Both need privileges, and a run
+without them goes on without a capture.
 
 - **Kernel filter** (`evidence.Filter`): classic BPF that passes TCP over
   IPv4 or IPv6 with either port in the probe range and truncates to
-  `snap_len`. It is assembled from a small labelled program and tested on the
-  pure-Go BPF VM.
+  `snap_len`. It is assembled from a small labelled program, tested on the
+  pure-Go BPF VM, and attached the same way on both systems.
 - **User-space match** (`Capturer.ours`): a packet is kept only if its local
   port is registered and, once the connection is established, its remote
   endpoint matches. A port stays registered for 3 s after close to catch the
   FIN and RST.
 - **Storage**: records are appended to 1 MiB byte chunks; whole chunks are
-  dropped when they age out of `window` or the ring passes `max_bytes`. No
-  per-packet allocation.
-- **Dump**: writes the affected flow from the ring to a pcap, then keeps a
-  subscriber attached for `tail`, collecting that flow and any probe traffic
-  to the same edge IP.
+  dropped when they age out of the 15-minute window or the ring passes
+  256 MiB. A run fits in that, so neither is configurable.
+- **Output**: `DumpAll` writes every packet in the ring (for `--pcap`), and
+  `Gaps` and `Compare` measure missing data in a capture and compare the
+  local one with the router's.
 
-## The diagnosis engine
+## Assessment
 
-`diagnose.Engine` is driven by two calls, `AddBatch` and `AddObs`, and keeps
-24 hours of batch summaries plus 8 days of per-group hourly totals. It never
-reads the clock: "now" is the latest timestamp it has been given, so a replay
-behaves exactly like a live run. Each call returns the episode transitions it
-caused; the agent logs them, updates metrics and starts captures.
-
-`rules.go` holds `diagnose`, one function that tries the rules in a fixed
-order. See [Diagnosis](diagnosis.md) for the table.
-
-## Evidence capture
-
-`evidence.Manager.Trigger` rate-limits per target, returns the bundle name at
-once (so the connection record can carry it), and does the work in a
-goroutine: the pcap dump, the WAN capture, the re-tests and the traces run
-concurrently. Results go back to the agent through `Hooks`, which writes them
-as observations and feeds them to the engine.
+`assess.Assess(Run, Classify)` is a pure function. It does no I/O and does
+not read the clock. `summary.go` reduces each batch to counts (bad
+connections, out-of-order, stalls, edges, and so on); `rules.go` holds
+`diagnose`, one function that tries the rules in a fixed order for each
+group with a bad batch. See [Diagnosis](diagnosis.md) for the rules.
 
 ## Platform split
 
-| File | Linux | Elsewhere |
-| --- | --- | --- |
-| `tcpinfo/sampler_linux.go` / `sampler_other.go` | Reads `TCP_INFO` | Returns no reader; all kernel fields absent |
-| `evidence/capture_linux.go` / `capture_other.go` | AF_PACKET ring | `Start` returns an error; the agent logs it and carries on |
-| `probe/trace.go`, `probe/sockopt_unix.go` | Built for any Unix | — |
+| File | Linux | macOS | Elsewhere |
+| --- | --- | --- | --- |
+| `tcpinfo/sampler_*.go` | `TCP_INFO` | `TCP_CONNECTION_INFO` | no reader; kernel fields absent |
+| `evidence/capture_*.go` | AF_PACKET ring | BPF reader | `Start` returns an error |
+| `probe/link_*.go` | `/proc/net/route`, `/sys/class/net` | routing table, `networksetup` | no link information |
+| `probe/icmp_*.go` | pro-bing; raw ICMP when allowed | pro-bing, plus an own socket for Don't Fragment | pro-bing |
+| `probe/trace.go`, `probe/sockopt_unix.go` | Unix | Unix | — |
 
-Everything else is portable, so the whole test suite runs on macOS except
-the Linux-tagged sampler tests.
+Everything else is portable, so the whole suite runs on both systems except
+the Linux-tagged sampler tests on a Mac.
 
 ## Known gaps
 
-- `upload` is HTTP POST only; the spec's iperf3 option is not implemented.
+- `upload` is HTTP POST only.
 - The fixed-source-port re-test can come back inconclusive behind a NAT that
-  refuses immediate port reuse.
-- The WAN load ratio is derived from the probe host's own interface.
-- Loss of a peer or of the firewall plugins is logged, not alerted on.
+  refuses immediate port reuse; those repeats are left out of the count.
+- Link speed is read on Linux only. On macOS, set `context.wan_capacity_mbps`
+  so a batch that fills the link by itself is not read as loss.
+- Pattern 3 (interconnect congestion at the same hours on several days)
+  needs history, and pattern 13 as originally specified needs a second host,
+  so neither can be found by one run.

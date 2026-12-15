@@ -1,10 +1,14 @@
 # stallhound: guide for AI coding agents
 
-stallhound is a Go agent for Linux that catches intermittent per-connection
-TCP transfer faults on a home WAN. It opens parallel transfers to CDNs and
-control servers, samples kernel `TCP_INFO` per connection, classifies each
-connection against its batch, diagnoses a fault pattern and segment, and
-captures evidence. Design: `spec.md`. Human documentation: `docs/`.
+stallhound is a Go command-line tool for Linux and macOS that you run when a
+home connection misbehaves. It opens parallel transfers to CDNs and
+independent control servers, samples each connection's kernel TCP statistics,
+classifies each connection against its batch, runs follow-up tests on bad
+ones, and prints a verdict: a fault pattern, the path segment and how sure it
+is. It keeps nothing between runs. Design:
+`docs/superpowers/specs/2026-12-15-on-demand-check-design.md` (`spec.md` is the
+superseded agent design, kept for the failure-pattern catalog). Human
+documentation: `docs/`.
 
 ## Commands
 
@@ -12,47 +16,48 @@ captures evidence. Design: `spec.md`. Human documentation: `docs/`.
 | --- | --- |
 | Build | `make build` |
 | Test | `make test` |
-| Vet for host and Linux | `make vet` |
-| Static Linux binaries | `make linux` |
-| One package | `go test ./internal/diagnose/` |
-| Replay the motivating incident | `go run ./cmd/stallhound replay testdata/motivating` |
-| Regenerate `testdata/motivating` | `STALLHOUND_UPDATE_TESTDATA=1 go test ./internal/sim/` |
+| Vet for host, Linux and macOS | `make vet` |
+| Static binaries for all four systems (linux and darwin, amd64 and arm64) | `make dist` |
+| Static Linux binaries only | `make linux` |
+| One package | `go test ./internal/assess/` |
+| Rewrite the UI golden files | `go test ./internal/ui -update` |
+| A real check against the public servers | `go run ./cmd/stallhound --plain` |
 
-Run `make vet` and `make test` before calling a change done. Development is
-usually on macOS, where Linux-only files are not compiled by plain `go build`:
-`make vet` is what catches a broken Linux build.
+Run `make vet` and `make test` before calling a change done. Linux-only and
+macOS-only files are not compiled by a plain `go build` on the other system:
+`make vet` is what catches a broken build for either.
 
 ## Where things are
 
 | Path | What |
 | --- | --- |
-| `cmd/stallhound/main.go` | CLI subcommands |
-| `internal/config` | YAML config, defaults, validation, rate-limit rules |
-| `internal/record` | JSONL record types (`Conn`, `Obs`), writer, reader |
-| `internal/tcpinfo` | `TCP_INFO` sampler and `Derive` (per-connection metrics) |
+| `cmd/stallhound/main.go` | CLI: `check`, `targets`, `version`, flags, signals |
+| `internal/config` | YAML config, defaults, validation, rate-limit rules; `builtin.yaml` (the built-in targets); `paths.go` (config file lookup) |
+| `internal/record` | In-memory record types (`Conn`, `Retest`, `Capture`, `Obs`) |
+| `internal/tcpinfo` | `TCP_INFO` and `TCP_CONNECTION_INFO` samplers and `Derive` (per-connection metrics) |
 | `internal/classify` | Connection classes |
-| `internal/probe` | Dialer and all probes, budget, DNS, context |
-| `internal/diagnose` | `engine.go` (windows, episodes), `rules.go` (the 13 patterns) |
-| `internal/evidence` | Packet ring, pcap analysis, WAN capture, re-tests, bundles |
-| `internal/agent` | Schedules, HTTP endpoints, wiring |
-| `internal/report` | ISP report |
-| `internal/sim` | Synthetic data for tests |
-| `deploy/` | Example config, systemd unit, k3s manifest, Grafana dashboard |
+| `internal/probe` | Dialer and all probes, ping, traceroute, link detection, the follow-up re-tests, DNS, the per-run refusal list |
+| `internal/assess` | `assess.go` (`Assess`, repeats), `rules.go` (the pattern rules), `summary.go` (batch summaries, thresholds) |
+| `internal/evidence` | Packet ring (Linux and macOS), pcap analysis, WAN capture. No bundles |
+| `internal/plugins` | Optics and gateway status |
+| `internal/run` | `MakePlan`, `Runner.Run` (pre-flight, batches, follow-ups), events, `Report` |
+| `internal/ui` | Live view, plain output, final screen; golden files in `testdata/` |
+| `internal/sim` | Synthetic data for tests, including the motivating incident |
+| `config.example.yaml` | Example config (copy it to `~/.config/stallhound/config.yaml`) |
 
 `docs/architecture.md` explains the data flow; `docs/diagnosis.md` lists the
 rules and thresholds.
 
 ## Rules that are easy to break
 
-- **Absent is not zero.** A `TCP_INFO` field the kernel did not report must
+- **Absent is not zero.** A kernel TCP field the system did not report must
   stay absent: `Sample.Get` returns `(value, ok)`, and derived metrics are nil
   pointers. Never default a missing reading to 0; a zero out-of-order count is
-  a real measurement.
-- **The engine does not read the clock.** `diagnose.Engine` takes "now" from
-  the timestamps it is fed, so `Replay` matches a live run. Do not call
-  `time.Now` in `internal/diagnose`.
+  a real measurement. macOS reports fewer fields than Linux.
+- **`assess.Assess` does not read the clock.** It is a pure function of the
+  run. Do not call `time.Now` in `internal/assess`.
 - **Open transfer connections through `probe.Env.Dial`** (or `RunFlow`).
-  That is what samples them, counts budget, and registers the port with the
+  That is what samples them, counts bytes, and registers the port with the
   capture ring. A plain `net.Dial` in a probe bypasses all three.
 - **One flow, one TCP connection.** The per-flow `http.Transport` disables
   keep-alives and HTTP/2 on purpose.
@@ -60,37 +65,60 @@ rules and thresholds.
   port range and `Capturer.ours` then checks the registered port and remote.
   Do not widen either.
 - **Respect the rate limits** in `config.RateLimitViolation` (ICMP 5/s,
-  one connect per 10 s, batches of at most 16). Faster probes get
-  rate-limited by CDNs and read as loss that is not there. Tests must not
-  probe public hosts; use `httptest` servers on loopback.
-- **Rule order in `rules.go` matters.** Specific rules come first; pattern 1
-  is last before the fallback. After any change, `TestMotivatingReplay` must
-  still give pattern 1, "ISP network or ISP-to-CDN interconnect", medium, and
-  `TestWANCaptureRaisesConfidence` must give high.
-- **Streams are per target.** Consecutive-batch counting is keyed by group,
-  target, direction and family, so a clean target cannot mask a bad one.
-- **Re-test connections do not count toward episodes** (`Conn.Retest` set),
-  and fixed-port repeats that fail to connect are excluded from the result.
-- **ISP-facing text avoids jargon.** `internal/report` and the bundle's
-  `summary.md` say "router", "content network" and "independent test
-  servers", not pfSense, CDN or control group.
+  batches of at most 16) and `run.Options.Validate` (repeats of one target at
+  least 15 s apart). Each `tcp_connect` target connects once per family per
+  run. Faster probes get rate-limited by CDNs and read as loss that is not
+  there. Tests must not probe public hosts; use `httptest` servers on
+  loopback.
+- **Rule order in `internal/assess/rules.go` matters.** Specific rules come
+  first; pattern 1 is last before the fallback. After any change,
+  `TestMotivatingAssess` must still give pattern 1, "ISP network or
+  ISP-to-CDN interconnect", medium, and `TestWANCaptureRaisesConfidence` must
+  give high.
+- **One bad batch is capped at medium; keep that cap.** A repeat means two
+  bad batches in the same stream, a follow-up re-test with bad connections,
+  or a capture that placed the loss.
+- **A batch cut short by Ctrl-C is dropped, never assessed.** So is a batch
+  a target refused with HTTP 429 or 403: it is shown but not assessed or
+  followed up, and the target is skipped for the rest of the run.
+- **Streams are per target.** Repeat counting is keyed by target, direction
+  and family, so a clean target cannot mask a bad one.
+- **Re-test connections do not count toward the verdict** (`Conn.Retest`
+  set), and fixed-port repeats that fail to connect are excluded from the
+  result.
+- **User-facing text avoids jargon.** The final screen, the README and the
+  docs say "router", "content network" and "independent test servers", not
+  pfSense, CDN or control group.
 
 ## Platform notes
 
-- Linux-only code: `tcpinfo/sampler_linux.go`, `evidence/capture_linux.go`,
-  each with a stub for other systems. Keep new Linux-only code behind a build
-  tag with a stub so the suite still runs on macOS.
+- Platform-specific files, each with a stub for other systems:
+  `tcpinfo/sampler_linux.go` and `sampler_darwin.go`,
+  `evidence/capture_linux.go` and `capture_darwin.go`,
+  `probe/icmp_darwin.go` and `link_linux.go` and `link_darwin.go`. Keep new
+  platform code behind a build tag with a stub so the suite still runs on
+  both systems.
+- pro-bing cannot set Don't Fragment on macOS, so `icmp_darwin.go` opens its
+  own datagram ICMP socket for the large IPv4 ping.
+- Pings run unprivileged on macOS and, on Linux, when `ping_group_range`
+  allows. On Linux, root or `CAP_NET_RAW` (for example from `setcap`) uses
+  raw ICMP.
+- macOS packet capture is a BPF reader of our own on `/dev/bpf*`: gopacket's
+  `bsdbpf` panics when no device opens and cannot attach a filter.
 - The binary must stay static: `CGO_ENABLED=0`. Do not add a dependency that
   needs cgo.
-- To run Linux-tagged tests from macOS, cross-compile with `go test -c` and
+- darwin tests run natively on a Mac, and CI runs them on a macOS runner.
+  To run Linux-tagged tests from macOS, cross-compile with `go test -c` and
   run the binary in a `debian:trixie` container; see `docs/development.md`.
 
 ## Config changes
 
 `config.Parse` rejects unknown keys. When adding a key, add the struct field,
 its default in `applyDefaults`, validation if needed, a line in
-`deploy/config.example.yaml`, and a row in `docs/configuration.md`.
-`TestExampleConfig` parses the example file.
+`config.example.yaml` at the repository root, and a row in
+`docs/configuration.md`. `TestExampleConfig` parses the example file. The
+built-in targets live in `internal/config/builtin.yaml`. Keys of the removed
+background agent are listed in `agentKeys` and are refused by name.
 
 ## Commits and releases
 
@@ -103,5 +131,8 @@ them. The Makefile injects the version at build time with
 
 The `wan_capture`, `gateway`, `optics` and `alt_path` plugins, the `ndt7`
 probe and IPv6 paths have not been exercised against a real firewall or
-gateway. Treat their behaviour as unconfirmed, and say so rather than assume
-when changing them.
+gateway. The macOS BPF capture (untested on Wi-Fi interfaces), the macOS Don't
+Fragment ping (untested against a real path-MTU black hole), the macOS
+out-of-order threshold and the Linux raw-ICMP path with `CAP_NET_RAW` have not
+been checked on real hardware either. Treat their behaviour as unconfirmed, and
+say so rather than assume when changing them.

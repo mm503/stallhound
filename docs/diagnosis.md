@@ -2,8 +2,8 @@
 
 How stallhound gets from raw connections to a verdict. The thresholds named
 here are the defaults; the classification ones are configurable (see
-[Configuration](configuration.md#classify)), the engine's are constants in
-`internal/diagnose/engine.go`.
+[Configuration](configuration.md#classify)), the assessment's are constants
+in `internal/assess/summary.go`.
 
 ## Per-connection metrics
 
@@ -13,14 +13,16 @@ Each probe connection is sampled from dial to close. From the series:
 | --- | --- |
 | Goodput | Body bytes over the time from first byte to end; also the median 100 ms interval and the minimum over any 1 s window |
 | Stall | A span of at least 500 ms in which the received-byte counter did not grow. The longest one is recorded |
-| Out-of-order ratio | `rcv_ooopack / data_segs_in` at close |
+| Out-of-order ratio | `rcv_ooopack / data_segs_in` at close (Linux); out-of-order bytes over received bytes (macOS) |
 | Window stuck | `rcv_space` unchanged for 2 s or more while data still arrived |
 | Queueing delay | 95th percentile of `rtt - min_rtt` |
 | Upload loss ratio | `bytes_retrans / bytes_sent` |
 
-A field the running kernel does not report is absent from the record, never
-zero. Off Linux, byte progress falls back to the probe's own counters and the
-kernel-derived metrics are absent.
+A field the running kernel does not report is absent, never zero. On macOS
+there is no `rcv_space` (so no window-stuck metric), no `min_rtt` (the
+smallest smoothed RTT is used and marked approximate). On other
+systems, byte progress falls back to the probe's own counters and the kernel-derived
+metrics are absent. The rules treat an absent value as "no evidence".
 
 ## Connection classes
 
@@ -52,63 +54,78 @@ flows (the single flow's goodput for `http_long` and `upload`) as a share of
 the WAN capacity from [`context.wan_capacity_mbps`](configuration.md#context).
 When the self-load is over 80%, the out-of-order and upload-loss rules do not
 make a connection `lossy`, and those connections do not count as high
-out-of-order or lossy uploads in patterns 2, 5 and 10. Stalls, crawls, resets
-and failures still count: the batch's own congestion does not explain them.
+out-of-order or lossy uploads in pattern 10 and the shaper hint. Stalls,
+crawls, resets and failures still count: the batch's own congestion does not
+explain them.
 
 The self-load is absent when the capacity is unknown, and then nothing
 changes. It is only as good as the capacity: with the default, the
-interface's link speed, a 10 GbE host behind a 1 Gbps line never looks
-saturated. The single capacity also applies to uploads, so on an asymmetric
-line an upload rarely counts as saturating.
+interface's link speed (Linux), a 10 GbE host behind a 1 Gbps line never
+looks saturated. The single capacity also applies to uploads, so on an
+asymmetric line an upload rarely counts as saturating.
 
-This is separate from the WAN load ratio below, which is read from the
-interface before the batch starts and measures other traffic on the line.
+On macOS the link speed is not read, so set `context.wan_capacity_mbps`
+for this guard to work.
 
-## Episodes
+## Assessing a run
+
+`assess.Assess` looks at the whole run at once. It has no history, so there
+are no episodes.
 
 Batches are tracked per stream: one target, over one IP family, in one
 direction. That way a clean target cannot mask a bad one in the same group.
+Follow-up re-tests are not counted as batches, and neither are
+`tcp_connect` checks; batches a target refused with HTTP 429 or 403 never
+reach the assessment.
 
-- A batch is bad when more than 10% of its connections are bad.
-- An episode opens for a **group** when any of its streams has two
-  consecutive bad batches, or at once on a state flush.
-- It closes when every stream of the group seen in the last two hours has two
-  consecutive clean batches.
-- While open, the verdict is re-evaluated after every batch and whenever a
-  capture, re-test or event arrives. A verdict is never downgraded to
-  "unclassified".
+- A batch is **bad** when more than 10% of its connections are bad
+  (`stalled`, `crawl`, `lossy` or `failed`), or it is a state flush.
+- A group is **bad** when it has a bad batch and more than 10% of its
+  connections were bad, and **clean** when at most 5% were.
+- A batch is **loaded** when ping latency during it was more than 50 ms
+  above the idle baseline: the queue at your bottleneck was full. Loaded
+  batches are left out of the comparisons between groups, unless every
+  batch was loaded, in which case all batches are compared.
+- Ping loss uses the idle pings when there are any: loss on pings sent under
+  load is the full queue, not the path.
 
-## Verdicts
-
-The engine looks at the last hour. A group is *bad* when over 10% of its
-connections were bad across at least two bad batches, and *clean* when at
-most 5% were, across at least two batches. Batches taken while WAN load was
-over 80% count only toward pattern 4.
-
-Rules are tried from the most specific to the most general:
+The rule table is applied to each group that has a bad batch. Rules are
+tried from the most specific to the most general, and the first that
+matches gives the verdict. Verdicts that name the whole connection
+(patterns 2, 4 and 11) merge across groups into one.
 
 | Order | Pattern | Fires when | Segment | Confidence |
 | --- | --- | --- | --- | --- |
-| 1 | 11, state flush | All of a batch's established connections (at least three) reset within 1 s of each other, or any reset within 90 s of a failover event | Firewall | High with a failover event, else medium |
-| 2 | 13, single-host fault | This host is bad and a peer host reported clean in the last 30 min | This probe host | High |
-| 3 | 5, shaper artefact | Out-of-order packets on every group before a `shaper_disabled` mark and gone after it | Firewall | High |
-| 4 | 4, bufferbloat | Every bad batch of the group ran under high WAN load, and low-load batches were clean | Local bottleneck | High |
-| 5 | 9, IPv6-only fault | Every bad batch was IPv6 and IPv4 batches were clean | Local IPv6 setup or ISP IPv6 | High |
-| 6 | 8, path MTU black hole | Connections stalled before a full-size segment, and 1472-byte DF pings lost at least 90% while 56-byte pings passed | Path, often a firewall dropping ICMP | High |
-| 7 | 10, upload fault | Every bad batch was an upload with loss over 1%, and downloads were clean | ISP upstream or access line | Medium |
-| 8 | 12, connection-table limits | At least half the bad connections failed at connect while established flows were healthy | ISP gateway or firewall | Medium |
-| 9 | 2, access line degradation | Every group is bad, the controls included | ISP gateway, fiber or access network | High with optics below threshold, else medium |
-| 10 | 3, interconnect congestion | Another group is clean, a bad connection saw queueing delay over 50 ms, and the same hour of day was bad on 3 or more of the last 8 days | ISP-to-CDN interconnect | High from 5 days, else medium |
-| 11 | 6, edge or origin slowness | At least half the bad connections were stalled or crawling downloads with an out-of-order ratio of 0.5% or less | CDN | Medium when other edges of the CDN were clean, else low |
-| 12 | 7, server stall | At least half the bad connections were established and never received a first byte | Server | Medium |
-| 13 | 13, host or LAN fault | A WAN capture shows packets arriving intact and going missing before the host | This probe host or its LAN segment | Medium |
-| 14 | 1, per-connection path fault | Not every group is bad, the bad connections average an out-of-order ratio over 2%, and 56-byte ICMP loss is at most 1% (or there is no ICMP data) | ISP network or ISP-to-CDN interconnect | See below |
-| 15 | 0, unclassified | Nothing above matched | Unknown | Low |
+| 1 | 11, state flush | Every bad batch of the group is a flush: at least three established connections reset within 1 s of each other, or any reset while the gateway plugin saw a status change | Firewall | High with a gateway change, else medium |
+| 2 | 4, bufferbloat | Every bad batch of the group was loaded, and the unloaded batches were clean. Needs some unloaded batches to compare against | Local bottleneck | High |
+| 3 | 9, IPv6-only fault | Every bad batch was IPv6 and the IPv4 batches were clean | Local IPv6 setup or ISP IPv6 | High |
+| 4 | 8, path MTU black hole | Connections stalled before a full-size segment, and 1472-byte DF pings lost at least 90% while 56-byte pings lost at most 10% | Path, often a firewall dropping ICMP | High |
+| 5 | 10, upload fault | Every bad batch was an upload with loss over 1%, and downloads were clean | ISP upstream or access line | Medium |
+| 6 | 12, connection-table limits | At least half the bad connections failed at connect while the rest of the group was healthy | ISP gateway or firewall | Medium |
+| 7 | 2, access line degradation | Every group is bad, the controls included | ISP gateway, fiber or access network | High with optics below threshold, else medium |
+| 8 | 6, edge or origin slowness | At least half the bad connections were stalled or crawling downloads with an out-of-order ratio of 0.5% or less | CDN | Medium when other edges of the content network were clean, else low |
+| 9 | 7, server stall | At least half the bad connections were established and never received a first byte | Server | Medium |
+| 10 | 13, LAN capture verdict | A WAN capture shows packets arriving intact at the router and going missing before this computer | This computer or its LAN segment | Medium |
+| 11 | 1, per-connection path fault | Not every group is bad, the bad connections average an out-of-order ratio over 2%, and 56-byte ping loss is at most 1% (or there is no ping data) | ISP network or ISP-to-CDN interconnect | See below |
+| 12 | 0, unclassified | Nothing above matched | Unknown | Low |
+
+If no group had a bad batch but ping latency rose by a median of more than
+50 ms while the transfers ran, the run reports pattern 4 for the whole run
+at medium confidence: the transfers were healthy, and the queue at your
+bottleneck fills under load.
+
+Patterns 3 and 5 are not verdicts. Pattern 3 (interconnect congestion at the
+same hours on several days) needs history, so one run cannot find it; loss
+confined to one network comes out as pattern 1 or 6. Pattern 5 (a local
+shaper artefact) is a hint: when out-of-order packets show on every target
+group, the result suggests turning off the shaper on your router and running
+again. Pattern 13 as originally specified (one host bad, a peer clean) needs
+a second host, so it only appears as the capture verdict above.
 
 ### Confidence for pattern 1
 
 It starts at medium when a control group was clean, and at low when only
-other CDN groups were clean or nothing was. Then:
+other content networks were clean or nothing was. Then:
 
 - A WAN capture showing the loss already present on arrival sets it to high.
 - A fixed-source-port re-test in which every repeat was bad raises it one
@@ -118,35 +135,49 @@ other CDN groups were clean or nothing was. Then:
   through the backup WAN raises it one level; one that was also bad lowers it
   one level.
 
-### What two patterns need from you
+### The confidence cap
 
-- **Pattern 5** needs `stallhound mark shaper_disabled` after you turn the
-  shaper off. The engine cannot see the firewall's configuration.
-- **Pattern 13** (rule 2) needs a second probe host listed in `peers`.
+One bad batch is capped at medium: a verdict is lowered from high to medium
+unless some group it names repeated, and the evidence then says "seen in one
+batch only; run again with --repeat to confirm". A group repeated when:
+
+- two bad batches belong to the **same stream** (target, direction and
+  family). One bad batch on each of two targets is not a repeat; or
+- a follow-up re-test of the group had bad connections; or
+- a capture placed the loss, upstream of the router or on the LAN side.
+
+`--repeat` is the way to get the first; the follow-ups and a `wan_capture`
+plugin give the others.
 
 ## Follow-up tests
 
-Run during a capture, against the affected target:
+Run after the batches, against the targets with the most bad connections
+(at most two), starting at least 15 s after the target's last batch:
 
 | Test | What it does | What it tells you |
 | --- | --- | --- |
 | `edge_pin` | A batch pinned to the affected edge IP | Whether the edge itself is bad |
-| `other_edges` | A batch to the CDN's other edge IPs | Whether the fault is confined to one edge |
+| `other_edges` | A batch to the content network's other edge IPs | Whether the fault is confined to one edge |
 | `fixed_port` | Four connections, one after another, from the affected connection's local port to the same edge | A per-connection path fault follows the port; a line fault does not |
 | `family_swap` | A batch over the other IP family | Whether one family is affected |
 | `alt_path` | A batch from the `alt_path` source address, routed out the backup WAN | Clean results clear the host, the LAN and the target |
 
 Fixed-port repeats that cannot connect are not counted: reusing a port to
 the same server can be refused by a NAT or TIME_WAIT table, which says
-nothing about the path.
+nothing about the path. A re-test the target refused with 429 or 403 is shown
+but not counted.
+
+With root (raw sockets), a TCP traceroute to the affected edge follows. Only
+loss at the last hop is shown, since intermediate routers rate-limit their
+own replies.
 
 ## Where loss first appears
 
-With the `wan_capture` plugin, the firewall's WAN-side capture is compared
-with the host's own capture of the same interval. For each, the measure is
-the share of inbound data that was missing when a later segment arrived. It
-is counted in bytes, because receive offload merges segments at the host but
-not at the firewall.
+With the `wan_capture` plugin, the router's WAN-side capture of the affected
+edge is compared with this computer's own capture of the same interval. For
+each, the measure is the share of inbound data that was missing when a later
+segment arrived. It is counted in bytes, because receive offload merges
+segments at the host but not at the router.
 
 | Result | Condition |
 | --- | --- |

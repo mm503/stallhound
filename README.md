@@ -1,86 +1,96 @@
 # stallhound
 
-A Go agent for a Linux host behind a home firewall. It continuously opens
-parallel TCP transfers to several CDNs and to non-CDN control servers, samples
-each connection's kernel `TCP_INFO` every 100 ms, classifies every connection
-against its batch, and captures evidence while a fault is happening. The
-design is in [spec.md](spec.md).
+stallhound finds intermittent per-connection transfer faults on your
+internet connection: the kind where one of several parallel downloads
+crawls while the others finish, and a retry is fast. Ping and speed tests
+miss these.
 
-## Build
+Run it when something feels wrong. It opens parallel transfers to several
+content networks and to independent test servers, watches each
+connection's TCP statistics live, re-tests anything that looks bad, and
+tells you where the fault most likely is: your computer or LAN, your
+router, your ISP, or one content network.
+
+It runs on macOS and Linux, needs no configuration, and keeps nothing
+between runs.
+
+## Install
+
+Download the binary for your system from the releases page, or build it:
 
 ```bash
-make linux      # static binaries in dist/ for amd64 and arm64
-make test
+make build      # ./stallhound, for this computer
+make dist       # static binaries in dist/ for linux/amd64, linux/arm64,
+                # darwin/arm64 and darwin/amd64
 ```
 
-The agent runs on Linux only: it needs `TCP_INFO` and `AF_PACKET`. It builds
-on macOS for development, where kernel fields are reported absent and the
-capture ring is off.
+The macOS binaries are not signed or notarized. If you download one with a
+browser, macOS may refuse to open it; remove the quarantine mark first, or
+build from source:
+
+```bash
+xattr -d com.apple.quarantine stallhound
+```
+
+## Use
+
+```bash
+stallhound
+```
+
+Each batch draws one line per connection while it runs, then the final
+screen shows a table per target and a verdict:
+
+```text
+Verdict   Per-connection path fault (pattern 1)
+Where     ISP network or ISP-to-CDN interconnect
+How sure  medium
+Affected  fastly
+Because   12.5% of 8 connections to fastly were stalled, crawling, lossy or failed
+          ...
+Next      stallhound check --repeat 10 debian-fastly
+```
+
+| Command | What it does |
+| --- | --- |
+| `stallhound` | Check against the built-in targets |
+| `stallhound https://example.com/big.bin` | Check one URL, with an independent test server for comparison |
+| `stallhound --repeat 10` | Ten batches per target, 30 s apart, for faults that come and go |
+| `sudo stallhound --pcap fault.pcap` | Also capture and analyse the probe packets |
+| `stallhound targets` | List the targets |
+
+A default run moves about 2 GB. `--size 5MiB` and `-n 4` make it lighter.
+
+Exit status: 0 when no fault was found, 1 when one was, 2 on an error.
+
+## What needs sudo
+
+| Check | Without sudo | With sudo |
+| --- | --- | --- |
+| Transfers, TCP statistics, DNS | yes | yes |
+| Ping (latency under load, large-packet loss) | macOS yes; Linux if `net.ipv4.ping_group_range` allows | yes |
+| TCP traceroute | no | yes |
+| Packet capture and `--pcap` | no (macOS: yes with Wireshark's ChmodBPF) | yes |
+
+On Linux, a binary with `CAP_NET_RAW` (for example after
+`setcap cap_net_raw+ep stallhound`) can ping, trace and capture without
+sudo.
+
+stallhound lists every check it skipped, and why, on the final screen.
 
 ## Releases
 
 Releases are cut by [release-please](https://github.com/googleapis/release-please).
 Write commit subjects as [conventional commits](https://www.conventionalcommits.org)
 (`feat:`, `fix:`, ...); the release workflow keeps a release pull request open
-on `main`, and merging it tags the version and attaches static Linux binaries
-for amd64 and arm64 with their checksums.
+on `main`, and merging it tags the version and attaches static Linux and macOS
+binaries for amd64 and arm64 with their checksums.
 
-## Run
+## More
 
-```bash
-stallhound validate -config /etc/stallhound/config.yaml   # check every target
-stallhound run      -config /etc/stallhound/config.yaml
-```
-
-Start from [deploy/config.example.yaml](deploy/config.example.yaml). Deploy with
-[deploy/stallhound.service](deploy/stallhound.service) (systemd) or
-[deploy/k3s.yaml](deploy/k3s.yaml) (host network, one node). It needs
-`CAP_NET_RAW` and `CAP_NET_ADMIN` and no other root rights.
-
-| Command | What it does |
-| --- | --- |
-| `stallhound status` | Last-hour summary and open episodes of the running agent |
-| `stallhound capture -target NAME` | Run a batch now and write an evidence bundle |
-| `stallhound mark shaper_disabled` | Tell the engine the firewall shaper was just turned off (pattern 5) |
-| `stallhound report -since 7d -out report.md` | Write the ISP report |
-| `stallhound replay PATH...` | Run recorded data through the diagnosis engine |
-
-Try the diagnosis on the motivating incident without a network:
-
-```bash
-go run ./cmd/stallhound replay testdata/motivating
-```
-
-## Outputs
-
-Under `data_dir` (default `/var/lib/stallhound`):
-
-- `records/conn-YYYY-MM-DD.jsonl`: one line per probe connection, kept 90 days.
-- `records/obs-YYYY-MM-DD.jsonl`: ICMP windows, DNS answers, context readings,
-  episodes, capture and re-test results.
-- `evidence/<timestamp>_<target>/`: one bundle per capture (`manifest.json`,
-  `flow.pcap`, `wan.pcap`, `tcpinfo.jsonl`, `trace.txt`, `retests.jsonl`,
-  `context.json`, `summary.md`), kept 30 days or 2 GiB.
-
-Prometheus metrics are on `:9799/metrics`; import
-[deploy/grafana-dashboard.json](deploy/grafana-dashboard.json) into Grafana.
-
-## Documentation
-
-- [Operations](docs/operations.md): install, commands, evidence bundles, troubleshooting
-- [Configuration](docs/configuration.md): every setting and its default
-- [Diagnosis](docs/diagnosis.md): classes, episodes, the rule table
-- [Architecture](docs/architecture.md) and [Development](docs/development.md)
+- [docs/usage.md](docs/usage.md): using it in the field and reading the verdict
+- [docs/diagnosis.md](docs/diagnosis.md): the patterns and thresholds
+- [docs/configuration.md](docs/configuration.md): your own targets and plugins
+- [docs/architecture.md](docs/architecture.md), [docs/development.md](docs/development.md)
+- [The design](docs/superpowers/specs/2026-12-15-on-demand-check-design.md)
 - [AGENTS.md](AGENTS.md): guide for AI coding agents (`CLAUDE.md` imports it)
-
-## Layout
-
-| Package | Role |
-| --- | --- |
-| `internal/tcpinfo` | `TCP_INFO` sampler and derived per-connection metrics |
-| `internal/classify` | Connection classes relative to the batch median |
-| `internal/probe` | Dialer, `http_parallel`, `http_long`, `upload`, `ndt7`, `icmp`, `tcp_connect`, `dns`, path trace, context, budget |
-| `internal/diagnose` | Episodes, the 13-pattern rule table, replay |
-| `internal/evidence` | Capture ring, WAN capture, re-tests, bundles |
-| `internal/report` | ISP report |
-| `internal/agent` | Schedules, HTTP endpoints, wiring |

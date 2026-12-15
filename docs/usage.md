@@ -1,0 +1,168 @@
+# Using stallhound
+
+## When to run it
+
+Run it while the problem is happening: a download that crawls, a `git push`
+that hangs, an image pull that stops at 99%. A run takes about 30 seconds.
+
+If the problem comes and goes, run `stallhound --repeat 10`. It takes ten
+batches per target, 30 seconds apart, so a fault that shows up for a minute
+at a time has a chance of being caught, and a fault that shows up twice in
+the same stream counts as repeated (see below).
+
+Run it from a wired computer when you can. Wi-Fi is part of the path, and
+stallhound says so on the final screen when it is the link in use.
+
+A default run moves about 2 GB. Use `--size 5MiB` or `-n 4` on a slow or
+metered connection.
+
+## Reading the live view
+
+While a batch runs, each connection has one row:
+
+```text
+debian-fastly  IPv4
+  #1 151.101.2.132:443      ████████████████████░░░░   92.1 MB/s  ooo  0.0%  rtt   4 ms
+  #3 151.101.2.132:443      █░░░░░░░░░░░░░░░░░░░░░░░    0.3 MB/s  ooo 29.0%  rtt   4 ms  stalled 3.2s
+```
+
+- The bar is progress toward `--size`.
+- `MB/s` is the average rate since the connection opened.
+- `ooo` is the share of data that arrived out of order. A healthy
+  connection is near 0%.
+- `rtt` is the connection's round-trip time as the kernel measures it.
+- `stalled` appears after 2 seconds with no new data, in red.
+
+When the batch finishes, its rows collapse to one line, coloured by its
+worst connection: red for stalled, crawling, failed or reset connections,
+yellow for lossy or slow ones. The line also shows the ping loss and latency
+measured alongside the batch.
+
+When stdout is not a terminal, or with `--plain`, stallhound prints one line
+per finished connection and batch instead, with no cursor movement.
+Ctrl-C stops the run; whatever finished is assessed, and anything it cut
+short is dropped.
+
+## Reading the final screen
+
+The top lines say which interface and config file were used and which
+checks were skipped, and why. Then a table, one row per batch:
+
+| Column | Meaning |
+| --- | --- |
+| `MEDIAN` | The batch's median rate |
+| `BAD` | Connections that stalled, crawled, were lossy, failed or were reset |
+| `WORST` | The worst bad connection and why |
+
+A target that answered HTTP 429 or 403 is shown as `refused (HTTP 429)` with
+no median. It is never assessed or followed up, and it is skipped for the
+rest of the run, because a refusal says nothing about your connection.
+
+Below the table:
+
+- **Follow-ups**: the re-tests that ran (see below).
+- **Verdict**: the fault pattern, or "No fault found". If no batch finished
+  it says "No result: no batch finished".
+- **Where**: the part of the path the fault is most likely in.
+- **How sure**: low, medium or high.
+- **Affected**: the targets' groups the verdict applies to.
+- **Because**: the measurements behind the verdict.
+- **Hint**: a suggestion that is not a verdict, for example to turn off a
+  traffic shaper on your router and run again.
+- **Next**: commands that would settle it.
+
+One bad batch gives at most "medium", however clear it looks, because one
+batch could be bad luck. A fault counts as repeated when two batches of the
+same stream (one target, direction and IP family) were bad, when a follow-up
+re-test also came back bad, or when a packet capture placed the loss. That
+is what `--repeat` is for. Without one of those, a verdict is never "high".
+
+A clean run says "No fault found" and reminds you that an intermittent fault
+can hide from one run.
+
+## Follow-up tests
+
+When a batch has bad connections, stallhound re-tests the worst one, for the
+two targets with the most bad connections. A target's follow-ups start at
+least 15 seconds after its last batch started. Each test is a small batch
+against the same target:
+
+| Test | What it shows |
+| --- | --- |
+| Pinned to the edge | Whether the one server address the bad connection used is bad |
+| Other edges | Whether the other addresses of the same content network are clean |
+| Fixed source port | Four connections, one after another, from the bad connection's local port to the same server. If they are bad again, the fault follows the connection's address and port, which is what a per-connection path fault does |
+| Other IP family | Whether only IPv4 or only IPv6 is affected |
+| Backup WAN | With the `alt_path` plugin: whether the same transfer is clean through your backup connection, which clears this computer, your LAN and the target |
+
+With `sudo`, it also runs a TCP traceroute to the affected server. Loss at
+hops in the middle usually means a router rate-limits its own replies; only
+loss at the last hop counts, and the screen shows only that.
+
+Use `--no-followup` to skip them.
+
+## Packet captures
+
+stallhound captures its own probe traffic for the whole run, if it can: as
+root, or on Linux with `CAP_NET_RAW`, or on macOS when `/dev/bpf*` is
+readable (Wireshark's ChmodBPF does that). Without access the capture is
+skipped and the final screen says so.
+
+On its own, the capture is for you: `--pcap FILE` saves it. It also feeds
+one check in the verdict. With the `wan_capture` plugin, stallhound captures
+the same server's traffic on your router during the follow-ups and compares
+the two: how much of the inbound data was missing when later data arrived,
+at the router and at this computer. That tells whether the loss happened
+before the router (the ISP side) or between the router and this computer,
+and it is what raises a per-connection path fault to "high".
+
+`--pcap FILE` saves the captured packets, up to 128 bytes of each, so
+you can open them in Wireshark:
+
+```bash
+sudo stallhound --pcap fault.pcap
+```
+
+The capture holds stallhound's own traffic only: it matches the probe port
+range, and then the registered connection and server. Your other traffic is
+not in it.
+
+## Taking it to your ISP
+
+1. Run `stallhound --repeat 10` while the fault is happening, with
+   `sudo` and `--pcap fault.pcap` if you can.
+2. Keep the final screen: copy it or take a screenshot.
+3. Quote the **Because** lines, which give the numbers: how many connections
+   were bad, the out-of-order share, and what the independent test servers
+   and ping showed.
+4. Send the pcap if you saved one. It shows the loss on the wire.
+
+If the verdict points at one content network and the independent test
+servers were clean, say so: it is a fault between your ISP and that
+network, which the ISP can look into.
+
+## What it cannot see
+
+- Faults that are not there during the run. One run is a sample; use
+  `--repeat`.
+- The server's side of a download. `--ndt7` adds an M-Lab throughput test and
+  prints its speeds, but nothing from the server's side is used in the
+  verdict.
+- Anything the plugins would show on hardware this project has not tried:
+  `wan_capture`, `gateway`, `optics` and `alt_path` have not been checked
+  against a real router or gateway, nor have IPv6, the macOS packet capture
+  and the macOS Don't Fragment ping.
+- Your Wi-Fi. If the link is Wi-Fi, a fault may be in it, and stallhound
+  cannot separate that from the rest.
+
+## Troubleshooting
+
+| Symptom | Cause and fix |
+| --- | --- |
+| `Skipped  packet capture: ...` | No access to capture. Run with `sudo`, or on macOS install Wireshark's ChmodBPF. |
+| `Skipped  ping checks: ...` | On Linux, run with `sudo`, give the binary `CAP_NET_RAW`, or allow your group in `net.ipv4.ping_group_range`. |
+| `Skipped  traceroute` | Needs raw sockets: run with `sudo`. |
+| `Skipped  <target> (IPv4): ...` | The target could not be used, for example it ignores Range requests. The reason is shown. |
+| A note that a target has no IPv6 route or address | That family is skipped, not reported as a fault. Use `-4`, or `ipv6: false` in the config, to stop trying. |
+| `refused (HTTP 429)` | The server turned away parallel connections. Lower `-n`, or leave the target out. |
+| `unknown target`, or an error naming an agent setting | See [Configuration](configuration.md). |
