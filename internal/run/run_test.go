@@ -118,6 +118,22 @@ func TestRunStuckConnection(t *testing.T) {
 	if done != len(rep.Batches) {
 		t.Errorf("%d BatchDone events for %d batches", done, len(rep.Batches))
 	}
+	// The first re-test waits until the target's last batch is at least
+	// 15 s old, the same spacing as repeats.
+	var first, retest time.Time
+	for _, b := range rep.Batches {
+		if b.Target.Name != "cdn" {
+			continue
+		}
+		if b.Conns[0].Retest == "" {
+			first = b.Start
+		} else if retest.IsZero() {
+			retest = b.Start
+		}
+	}
+	if gap := retest.Sub(first); gap < 15*time.Second {
+		t.Errorf("first re-test started %s after the batch; want at least 15s", gap)
+	}
 }
 
 // A batch cut short by Ctrl-C says nothing about the path.
@@ -129,34 +145,150 @@ func TestInterruptedBatchIsDropped(t *testing.T) {
 	if !rep.Interrupted || rep.Result.Fault() {
 		t.Errorf("interrupted = %v, fault = %v; want true, false", rep.Interrupted, rep.Result.Fault())
 	}
+	if len(rep.Batches) != 0 {
+		t.Errorf("%d batches recorded; want the cut batch dropped", len(rep.Batches))
+	}
+}
+
+// refusing answers 1 MiB validation requests, serves the first allow 2 MiB
+// requests (the very first of them stalls when stallFirst is set), and
+// refuses every later one with 429. It counts the refusals.
+func refusing(t *testing.T, allow int32, stallFirst bool) (*httptest.Server, *atomic.Int32) {
+	t.Helper()
+	var seen, refused atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n := 1 << 20
+		if r.Header.Get("Range") == "bytes=0-2097151" {
+			n = 2 << 20
+			k := seen.Add(1)
+			if k > allow {
+				refused.Add(1)
+				http.Error(w, "slow down", http.StatusTooManyRequests)
+				return
+			}
+			if stallFirst && k == 1 {
+				w.Header().Set("Content-Length", strconv.Itoa(n))
+				w.WriteHeader(http.StatusPartialContent)
+				w.Write(make([]byte, 64<<10))
+				w.(http.Flusher).Flush()
+				select {
+				case <-r.Context().Done():
+				case <-time.After(20 * time.Second):
+				}
+				return
+			}
+		}
+		w.Header().Set("Content-Range", fmt.Sprintf("bytes 0-%d/%d", n-1, n))
+		w.Header().Set("Content-Length", strconv.Itoa(n))
+		w.WriteHeader(http.StatusPartialContent)
+		w.Write(make([]byte, n))
+	}))
+	t.Cleanup(srv.Close)
+	return srv, &refused
+}
+
+func shortFollowUpGap(t *testing.T) {
+	old := followUpGap
+	followUpGap = 0
+	t.Cleanup(func() { followUpGap = old })
 }
 
 // A batch the target refused with 429 or 403 says nothing about the path:
-// it is reported but not assessed, and the target is not probed again.
+// it is reported but not assessed, the target is not probed again, and the
+// run does not wait out --every for it.
 func TestRefusedBatchIsNotAssessed(t *testing.T) {
-	var hits atomic.Int32
-	cdn := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Header.Get("Range") == "bytes=0-2097151" {
-			hits.Add(1)
-			http.Error(w, "slow down", http.StatusTooManyRequests)
-			return
-		}
-		w.Header().Set("Content-Range", "bytes 0-1048575/1048576")
-		w.Header().Set("Content-Length", "1048576")
-		w.WriteHeader(http.StatusPartialContent)
-		w.Write(make([]byte, 1<<20))
-	}))
-	t.Cleanup(cdn.Close)
+	cdn, refused := refusing(t, 0, false)
 	r, p := runner(t, cdn, server(t, false))
-	r.Opts.Repeat, r.Opts.Every = 2, 10*time.Millisecond // Validate is bypassed: keep the test short
+	p.Downloads = p.Downloads[:1] // cdn only, so nothing else waits out --every
+	r.Opts.Repeat, r.Opts.Every = 3, time.Minute
 	rep := r.Run(context.Background(), p)
 	if rep.Result.Fault() {
 		t.Errorf("a refused batch gave a verdict: %+v", rep.Result.Verdicts)
 	}
-	if n := hits.Load(); n != 8 {
+	if n := refused.Load(); n != 8 {
 		t.Errorf("%d refused requests; want one batch of 8, then the target skipped", n)
 	}
-	if notes := strings.Join(rep.Notes, "\n"); !strings.Contains(notes, "HTTP 429") {
-		t.Errorf("notes = %q, want the refusal mentioned", notes)
+	if rep.Elapsed > 30*time.Second {
+		t.Errorf("run took %s; a refused target must not be waited for", rep.Elapsed)
+	}
+	if len(rep.Batches) != 1 || rep.Batches[0].Refused != 429 {
+		t.Errorf("batches = %d; want the refused batch recorded", len(rep.Batches))
+	}
+	done := 0
+	for _, ev := range r.Sink.(*events).got {
+		if _, ok := ev.(BatchDone); ok {
+			done++
+		}
+	}
+	if done != 1 {
+		t.Errorf("%d BatchDone events; want the refused batch shown", done)
+	}
+	n := 0
+	for _, s := range rep.Notes {
+		if strings.Contains(s, "cdn refused") {
+			n++
+			if !strings.Contains(s, "HTTP 429") {
+				t.Errorf("note %q does not give the status", s)
+			}
+		}
+	}
+	if n != 1 {
+		t.Errorf("notes = %q; want the refusal mentioned once", rep.Notes)
+	}
+}
+
+// A re-test the target refused says nothing about the path, so it must not
+// confirm the fault.
+func TestRefusedRetestIsDropped(t *testing.T) {
+	shortFollowUpGap(t)
+	cdn, refused := refusing(t, 8, true)
+	r, p := runner(t, cdn, server(t, false))
+	rep := r.Run(context.Background(), p)
+	if refused.Load() == 0 {
+		t.Fatal("no re-test was refused; the test does not test anything")
+	}
+	if !rep.Result.Fault() {
+		t.Fatal("the stalled connection gave no verdict")
+	}
+	for _, rt := range rep.Retests {
+		if rt.Target == "cdn" {
+			t.Errorf("refused re-test kept: %+v", rt)
+		}
+	}
+	if ev := strings.Join(rep.Result.Verdicts[0].Evidence, "\n"); !strings.Contains(ev, "seen in one batch only") {
+		t.Errorf("evidence = %q; a refused re-test must not count as a reproduction", ev)
+	}
+}
+
+// When no download batch runs, the connect checks still run, after the
+// downloads.
+func TestConnectsRunWithoutDownloads(t *testing.T) {
+	bad := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "broken", http.StatusInternalServerError)
+	}))
+	t.Cleanup(bad.Close)
+	cfg, err := config.Parse([]byte(fmt.Sprintf(`
+builtin_targets: false
+asn_lookup: off
+targets:
+  - {name: cdn, group: cdn, kind: http_parallel, url: %q, range: 2MiB, timeout: 3s, families: [ipv4]}
+  - {name: conn, kind: tcp_connect, addr: %q, tls: false, families: [ipv4]}
+`, bad.URL, bad.Listener.Addr().String())))
+	if err != nil {
+		t.Fatal(err)
+	}
+	o := DefaultOptions()
+	p, err := MakePlan(cfg, o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	env := probe.NewEnv(cfg, "test", slog.New(slog.NewTextHandler(io.Discard, nil)))
+	r := &Runner{Cfg: cfg, Env: env, CapErr: "not in tests", Opts: o, Sink: &events{}}
+	rep := r.Run(context.Background(), p)
+	if len(rep.Batches) != 0 {
+		t.Fatalf("%d batches; want the download dropped in validation", len(rep.Batches))
+	}
+	if len(rep.Connects) != 1 || !rep.Connects[0].Complete {
+		t.Errorf("connects = %+v; want the connect check run", rep.Connects)
 	}
 }
