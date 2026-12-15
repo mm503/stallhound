@@ -58,3 +58,18 @@ func TestReadLiveSocketDarwin(t *testing.T) {
 		t.Errorf("BytesReceived = %d, %v; want %d", v, ok, 4<<20)
 	}
 }
+
+// Srtt and Rttvar are 0 before the first RTT measurement: they stay absent.
+func TestFillZeroSrttStaysAbsent(t *testing.T) {
+	ci := unix.TCPConnectionInfo{Srtt: 0, Rttvar: 0, Rxbytes: 10}
+	var s Sample
+	fill(&ci, &s)
+	for _, f := range []Field{RTT, RTTVar} {
+		if _, ok := s.Get(f); ok {
+			t.Errorf("%s present with Srtt 0; it must stay absent", fieldNames[f])
+		}
+	}
+	if v, ok := s.Get(BytesReceived); !ok || v != 10 {
+		t.Errorf("BytesReceived = %d, %v; want 10, true", v, ok)
+	}
+}

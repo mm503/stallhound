@@ -169,8 +169,9 @@ func Derive(series []Sample, upload bool) Metrics {
 			v, ok := s.Get(MinRTT)
 			return v, ok && validMin(v)
 		})
-	} else if _, ok := last.Get(RTT); ok {
-		// No kernel minimum (macOS): use the smallest smoothed RTT seen.
+	} else if _, has := last.Get(MinRTT); !has {
+		// Kernel reports no min_rtt at all (macOS): use the smallest
+		// smoothed RTT seen.
 		var mn uint64
 		for i := range series {
 			if v, ok := series[i].Get(RTT); ok && v > 0 && (mn == 0 || v < mn) {
