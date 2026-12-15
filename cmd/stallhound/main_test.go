@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -15,6 +16,7 @@ import (
 
 	"github.com/mm503/stallhound/internal/assess"
 	runpkg "github.com/mm503/stallhound/internal/run"
+	"github.com/mm503/stallhound/internal/ui"
 )
 
 func serve(t *testing.T, stallFirst bool) string {
@@ -143,5 +145,19 @@ func TestExitCode(t *testing.T) {
 		if got := exitCode(&c.rep); got != c.want {
 			t.Errorf("%s: exit %d, want %d", c.name, got, c.want)
 		}
+	}
+}
+
+// With the live view, log lines print above it as notes, not on stderr in
+// the middle of a redraw.
+func TestLiveLog(t *testing.T) {
+	var out bytes.Buffer
+	l := ui.NewLive(&out, 100, false)
+	log := slog.New(slog.NewTextHandler(liveLog{l}, &slog.HandlerOptions{Level: slog.LevelWarn}))
+	log.Warn("target refused the probe", "target", "cdn")
+	l.Stop()
+	if got := out.String(); !strings.Contains(got, "note     ") || !strings.Contains(got, `msg="target refused the probe" target=cdn`) ||
+		strings.Count(got, "\n") != 1 {
+		t.Errorf("live output = %q; want one note line", got)
 	}
 }

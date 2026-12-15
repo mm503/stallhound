@@ -12,6 +12,7 @@ import (
 	"log/slog"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"text/tabwriter"
 	"time"
@@ -166,11 +167,24 @@ func cmdCheck(args []string, stdout, stderr io.Writer) int {
 	// After the first Ctrl-C, restore the default handling, so a second one
 	// quits at once.
 	context.AfterFunc(ctx, stop)
+	f, isFile := stdout.(*os.File)
+	tty := !plain && isFile && term.IsTerminal(int(f.Fd()))
+	color := tty && os.Getenv("NO_COLOR") == ""
+	var live *ui.Live
+	logOut := stderr
+	if tty {
+		width := 100
+		if w, _, err := term.GetSize(int(f.Fd())); err == nil && w > 40 {
+			width = w
+		}
+		live = ui.NewLive(stdout, width, color)
+		logOut = liveLog{live} // log lines on stderr would land in the middle of a redraw
+	}
 	logLevel := slog.LevelError + 1 // quiet: problems reach the screen as events
 	if verbose {
 		logLevel = slog.LevelWarn
 	}
-	env := probe.NewEnv(cfg, version, slog.New(slog.NewTextHandler(stderr, &slog.HandlerOptions{Level: logLevel})))
+	env := probe.NewEnv(cfg, version, slog.New(slog.NewTextHandler(logOut, &slog.HandlerOptions{Level: logLevel})))
 	link := probe.DetectLink(cfg)
 	env.WANCapacityMbps = link.CapacityMbps
 	r := &runpkg.Runner{Cfg: cfg, Env: env, Privs: probe.DetectPrivileges(), Link: link, ConfigPath: path, Opts: o}
@@ -188,15 +202,7 @@ func cmdCheck(args []string, stdout, stderr io.Writer) int {
 		r.Cap, env.Flows = c, c
 	}
 
-	f, isFile := stdout.(*os.File)
-	tty := !plain && isFile && term.IsTerminal(int(f.Fd()))
-	color := tty && os.Getenv("NO_COLOR") == ""
-	if tty {
-		width := 100
-		if w, _, err := term.GetSize(int(f.Fd())); err == nil && w > 40 {
-			width = w
-		}
-		live := ui.NewLive(stdout, width, color)
+	if live != nil {
 		env.Watch = live.Watch
 		r.Sink = live
 		live.Start()
@@ -227,6 +233,15 @@ func exitCode(rep *runpkg.Report) int {
 		return 2
 	}
 	return 0
+}
+
+// liveLog hands each log line to the live view as a note, which prints it
+// above the live block. slog writes one whole line per Write.
+type liveLog struct{ l *ui.Live }
+
+func (w liveLog) Write(p []byte) (int, error) {
+	w.l.Event(runpkg.Note{Text: strings.TrimSuffix(string(p), "\n")})
+	return len(p), nil
 }
 
 func cmdTargets(args []string, stdout, stderr io.Writer) int {
