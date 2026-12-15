@@ -328,3 +328,36 @@ func TestValidationKeepsNetworkErrors(t *testing.T) {
 		t.Errorf("skipped = %s; want ctl listed with its 404", s)
 	}
 }
+
+// A connect check in a family its host has no address in is skipped with a
+// note, not run as a failed connect that would read as a fault.
+func TestConnectWithoutAddressIsSkipped(t *testing.T) {
+	srv := server(t, false)
+	cfg, err := config.Parse([]byte(fmt.Sprintf(`
+builtin_targets: false
+asn_lookup: off
+targets:
+  - {name: cdn, group: cdn, kind: http_parallel, url: %q, range: 2MiB, timeout: 3s, families: [ipv4]}
+  - {name: conn, kind: tcp_connect, addr: %q, tls: false, families: [ipv4, ipv6]}
+`, srv.URL, srv.Listener.Addr().String())))
+	if err != nil {
+		t.Fatal(err)
+	}
+	o := DefaultOptions()
+	p, err := MakePlan(cfg, o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	env := probe.NewEnv(cfg, "test", slog.New(slog.NewTextHandler(io.Discard, nil)))
+	r := &Runner{Cfg: cfg, Env: env, CapErr: "not in tests", Opts: o, Sink: &events{}}
+	rep := r.Run(context.Background(), p)
+	if len(rep.Connects) != 1 || rep.Connects[0].Family != "ipv4" || !rep.Connects[0].Complete {
+		for _, c := range rep.Connects {
+			t.Logf("connect %s: complete %v, err %q", c.Family, c.Complete, c.Err)
+		}
+		t.Errorf("%d connects; want only the IPv4 one, complete", len(rep.Connects))
+	}
+	if !strings.Contains(strings.Join(rep.Notes, "\n"), "conn has no IPv6 address") {
+		t.Errorf("notes = %q; want the missing IPv6 address mentioned", rep.Notes)
+	}
+}

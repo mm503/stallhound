@@ -5,7 +5,9 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"net"
 	"net/http"
+	"net/netip"
 	"os"
 	"sync"
 	"time"
@@ -216,7 +218,58 @@ func (r *Runner) validate(ctx context.Context, st *runState, p Plan) Plan {
 		return kept
 	}
 	p.Downloads, p.Uploads, p.Longs = check(p.Downloads), check(p.Uploads), check(p.Longs)
+	p.Connects = r.connectFamilies(ctx, st, p.Connects)
 	return p
+}
+
+// connectFamilies drops the families of connect checks whose host has no
+// address in them: such a check cannot connect, and its failure would read
+// as a fault. Only a lookup is done, so the connect itself stays the first
+// one to the host; any other lookup error is left to the check to report.
+func (r *Runner) connectFamilies(ctx context.Context, st *runState, ts []*config.Target) []*config.Target {
+	fams := make([][]string, len(ts))
+	var wg sync.WaitGroup
+	for i, t := range ts {
+		host := t.Addr
+		if h, _, err := net.SplitHostPort(t.Addr); err == nil {
+			host = h
+		}
+		wg.Go(func() {
+			for _, f := range t.Families {
+				if r.hasAddress(ctx, host, f) {
+					fams[i] = append(fams[i], f)
+				} else if ctx.Err() == nil {
+					st.note("%s has no %s address; skipping its %s connect check", t.Name, famName(f), famName(f))
+				}
+			}
+		})
+	}
+	wg.Wait()
+	var kept []*config.Target
+	for i, t := range ts {
+		if len(fams[i]) > 0 {
+			t.Families = fams[i]
+			kept = append(kept, t)
+		}
+	}
+	return kept
+}
+
+// hasAddress reports whether host may have an address in family: false
+// only when the lookup says it has none.
+func (r *Runner) hasAddress(ctx context.Context, host, family string) bool {
+	if a, err := netip.ParseAddr(host); err == nil {
+		return a.Unmap().Is4() == (family == "ipv4")
+	}
+	ips, err := r.Env.DNS.Lookup(ctx, host, family)
+	var na *probe.NoAddressError
+	switch {
+	case errors.As(err, &na):
+		return false
+	case err != nil:
+		return ctx.Err() == nil
+	}
+	return len(ips) > 0
 }
 
 func famName(f string) string {

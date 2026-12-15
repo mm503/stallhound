@@ -26,8 +26,11 @@ func (e *Env) RunConnect(ctx context.Context, t *config.Target, family string) *
 	}
 	host, _, _ := net.SplitHostPort(t.Addr)
 	ips, err := e.DNS.Lookup(ctx, host, family)
-	if err != nil || len(ips) == 0 {
-		return fail(record.ErrConnect, fmt.Errorf("resolving %s: %v", host, err))
+	if err == nil && len(ips) == 0 {
+		err = fmt.Errorf("no %s address", family)
+	}
+	if err != nil {
+		return fail(record.ErrConnect, fmt.Errorf("resolving %s: %w", host, err))
 	}
 	ctx, cancel := context.WithTimeout(ctx, t.Timeout.D())
 	defer cancel()
