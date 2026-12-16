@@ -44,7 +44,8 @@ named, plus one control and the ping targets when you named some.
 
 1. **Pre-flight.** Validate every HTTP target and family, dropping the ones
    that cannot be used (an HTTP error status, no Range support, an object
-   too small) and saying why. A network error during the check, such as a
+   shorter than the configured range) and saying why. A target that answers
+   429 or 403 goes on the refusal list and its other families are not asked. A network error during the check, such as a
    transfer that breaks, may be the fault itself: that family is kept and
    probed, with a note. A `tcp_connect` check is skipped, with a note, in a
    family its host has no address in. Read the gateway and optics plugins.
@@ -78,10 +79,12 @@ printed from the `Report` after the run.
 
 `probe.Env.Dial` is the only way a probe opens a transfer connection:
 
-1. It takes the next local port from the reserved range and registers it with
-   the capture ring before dialling, so the SYN is captured.
+1. It takes the next local port from the reserved range and registers it,
+   with the remote endpoint, with the capture ring before dialling, so the
+   SYN is captured and nothing else on that port is.
 2. It dials with a fixed local port and `SO_REUSEADDR`, moving to the next
-   port if that one is busy.
+   port if that one is busy. A dial that fails is dropped from the ring's
+   registry at once.
 3. It wraps the `*net.TCPConn` in `probe.Conn`, which counts bytes and starts
    a `tcpinfo.Sampler`.
 4. `Conn.Close` takes the final sample, then closes the socket.
@@ -125,15 +128,18 @@ without them goes on without a capture.
   `snap_len`. It is assembled from a small labelled program, tested on the
   pure-Go BPF VM, and attached the same way on both systems.
 - **User-space match** (`Capturer.ours`): a packet is kept only if its local
-  port is registered and, once the connection is established, its remote
-  endpoint matches. A port stays registered for 3 s after close to catch the
-  FIN and RST.
+  port is registered and its remote endpoint is the one that port was
+  registered with, from before the connection opens. A connection that
+  opened stays registered for 3 s after close to catch the FIN and RST; a
+  dial that failed does not.
 - **Storage**: records are appended to 1 MiB byte chunks; whole chunks are
   dropped when they age out of the 15-minute window or the ring passes
   256 MiB. A run fits in that, so neither is configurable.
-- **Output**: `DumpAll` writes every packet in the ring (for `--pcap`), and
-  `Gaps` and `Compare` measure missing data in a capture and compare the
-  local one with the router's.
+- **Output**: `DumpAll` writes every packet in the ring (for `--pcap`) and
+  returns the first write error. `Conns` measures missing data per TCP
+  connection, and `Place` compares the local capture with the router's over
+  the connections both hold (see
+  [Diagnosis](diagnosis.md#where-loss-first-appears)).
 
 ## Assessment
 

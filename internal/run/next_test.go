@@ -50,3 +50,72 @@ func TestNextStepsWithoutATarget(t *testing.T) {
 		t.Errorf("next steps = %q, want %q", got, want)
 	}
 }
+
+// A URL given on the command line is not a configured target: the command
+// to run next has to give the URL again, quoted for the shell, with the
+// config file the run used, and without the password a URL may carry.
+func TestNextStepsRepeatAnAdHocURL(t *testing.T) {
+	cfg, err := config.Parse(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	o := DefaultOptions()
+	o.Controls = false
+	for _, tc := range []struct{ arg, config, want string }{
+		{"http://127.0.0.1:8080/large.bin", "", "stallhound check --repeat 10 http://127.0.0.1:8080/large.bin"},
+		{"https://example.com/f?a=1&b=2", "", "stallhound check --repeat 10 'https://example.com/f?a=1&b=2'"},
+		{"https://example.com/it's", "/etc/my conf.yaml", `stallhound check --config '/etc/my conf.yaml' --repeat 10 'https://example.com/it'\''s'`},
+		{"https://me:hunter2@example.com/f", "", "stallhound check --repeat 10 https://me:xxxxx@example.com/f"},
+	} {
+		o.Args, o.Config = []string{tc.arg}, tc.config
+		p, err := MakePlan(cfg, o)
+		if err != nil {
+			t.Fatal(err)
+		}
+		b := nextBatch(p.Downloads[0].Name, "adhoc", "", record.ClassStalled)
+		b.Target = p.Downloads[0]
+		rep := &Report{Batches: []*probe.Batch{b}, Options: o}
+		rep.Result.Verdicts = []assess.Verdict{{Groups: []string{"adhoc"}, Pattern: 1, Confidence: assess.Medium}}
+		if got := nextSteps(rep, true); !slices.Equal(got, []string{tc.want}) {
+			t.Errorf("%s: next steps = %q, want %q", tc.arg, got, tc.want)
+		}
+	}
+	// A configured target is still named, and the capture hint carries the
+	// config file too.
+	o.Args, o.Config = nil, "my.yaml"
+	rep := &Report{Options: o, Batches: []*probe.Batch{nextBatch("debian-fastly", "fastly", "", record.ClassStalled)}}
+	rep.Result.Verdicts = []assess.Verdict{{Groups: []string{"fastly"}, Pattern: 1, Confidence: assess.Medium}}
+	want := []string{"sudo stallhound check --config my.yaml --pcap fault.pcap debian-fastly", "stallhound check --config my.yaml --repeat 10 debian-fastly"}
+	if got := nextSteps(rep, false); !slices.Equal(got, want) {
+		t.Errorf("next steps = %q, want %q", got, want)
+	}
+}
+
+// A direction of the M-Lab test that failed is reported as failed, with the
+// reason: not as a speed of zero.
+func TestNDTNoteNamesAFailedDirection(t *testing.T) {
+	ok := func(dir string, mbps float64) *record.Conn {
+		return &record.Conn{Direction: dir, Class: record.ClassOK, Complete: true, GoodputMbps: mbps}
+	}
+	failed := func(dir, why string) *record.Conn {
+		return &record.Conn{Direction: dir, Class: record.ClassFailed, ErrKind: record.ErrConnect, Err: why}
+	}
+	for _, tc := range []struct {
+		conns []*record.Conn
+		want  string
+	}{
+		{[]*record.Conn{ok("download", 512.4), ok("upload", 41.6)}, "M-Lab NDT (ndt.example): download 512 Mbps, upload 42 Mbps"},
+		{[]*record.Conn{failed("download", "dial tcp: i/o timeout"), ok("upload", 41.6)},
+			"M-Lab NDT (ndt.example): download failed (dial tcp: i/o timeout), upload 42 Mbps"},
+		{[]*record.Conn{failed("download", "no server"), failed("upload", "no server")},
+			"M-Lab NDT: download failed (no server), upload failed (no server)"},
+	} {
+		server := "ndt.example"
+		if tc.conns[0].Class == record.ClassFailed && tc.conns[1].Class == record.ClassFailed {
+			server = "" // no server was ever reached
+		}
+		if got := ndtNote(server, tc.conns); got != tc.want {
+			t.Errorf("note = %q, want %q", got, tc.want)
+		}
+	}
+}

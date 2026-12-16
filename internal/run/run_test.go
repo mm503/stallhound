@@ -17,6 +17,7 @@ import (
 
 	"github.com/mm503/stallhound/internal/config"
 	"github.com/mm503/stallhound/internal/probe"
+	"github.com/mm503/stallhound/internal/record"
 )
 
 // server answers "Range: bytes=0-N" with N+1 zero bytes. When stallFirst
@@ -32,7 +33,7 @@ func server(t *testing.T, stallFirst bool) *httptest.Server {
 			end, _ = strconv.Atoi(v)
 		}
 		n := end + 1
-		w.Header().Set("Content-Range", fmt.Sprintf("bytes 0-%d/%d", end, n))
+		w.Header().Set("Content-Range", fmt.Sprintf("bytes 0-%d/%d", end, 64<<20))
 		w.Header().Set("Content-Length", strconv.Itoa(n))
 		w.WriteHeader(http.StatusPartialContent)
 		if stallFirst && n == 2<<20 && stalled.CompareAndSwap(false, true) {
@@ -187,7 +188,7 @@ func refusing(t *testing.T, allow int32, stallFirst bool) (*httptest.Server, *at
 				return
 			}
 		}
-		w.Header().Set("Content-Range", fmt.Sprintf("bytes 0-%d/%d", n-1, n))
+		w.Header().Set("Content-Range", fmt.Sprintf("bytes 0-%d/%d", n-1, 64<<20))
 		w.Header().Set("Content-Length", strconv.Itoa(n))
 		w.WriteHeader(http.StatusPartialContent)
 		w.Write(make([]byte, n))
@@ -458,5 +459,179 @@ func TestPreflightRefusalIsExplained(t *testing.T) {
 	}
 	if !strings.Contains(why, "answered HTTP 429") || !strings.Contains(why, "wait before you test it again") || strings.Contains(why, "resolving") {
 		t.Errorf("skip reason = %q; want the refusal named and explained", why)
+	}
+}
+
+// prepFailing serves like server, but answers the request that prepares a
+// batch (a one-byte Range request) with status once it has seen ok of them.
+// Pre-flight sends one such request per target.
+func prepFailing(t *testing.T, stallFirst bool, ok int32, status int) *httptest.Server {
+	t.Helper()
+	whole := server(t, stallFirst).Config.Handler
+	var preps atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Range") == "bytes=0-0" && preps.Add(1) > ok {
+			http.Error(w, "unavailable", status)
+			return
+		}
+		whole.ServeHTTP(w, r)
+	}))
+	t.Cleanup(srv.Close)
+	return srv
+}
+
+// A target that passes pre-flight and then answers the batch's preparing
+// request with 503 opened no measured connection. That is shown as a failure
+// to start the batch, not read as connections failing at the gateway.
+func TestSetupFailureIsNotAConnectFailure(t *testing.T) {
+	r, p := runner(t, prepFailing(t, false, 1, http.StatusServiceUnavailable), server(t, false))
+	r.Opts.FollowUps = false
+	rep := r.Run(context.Background(), p)
+	var cdn *probe.Batch
+	for _, b := range rep.Batches {
+		if b.Target.Name == "cdn" {
+			cdn = b
+		}
+	}
+	if cdn == nil || len(cdn.Conns) != 1 {
+		t.Fatalf("batches = %+v; want the failed cdn batch recorded", rep.Batches)
+	}
+	if c := cdn.Conns[0]; c.Stage != record.StageSetup || c.ErrKind != record.ErrHTTP || c.Class != record.ClassFailed {
+		t.Errorf("stage %q, kind %q, class %q; want setup, http, failed", c.Stage, c.ErrKind, c.Class)
+	}
+	if !strings.Contains(cdn.SetupErr, "HTTP 503") {
+		t.Errorf("SetupErr = %q; want the status", cdn.SetupErr)
+	}
+	for _, v := range rep.Result.Verdicts {
+		if v.Pattern == 12 {
+			t.Errorf("a 503 while preparing gave pattern 12: %v", v.Evidence)
+		}
+	}
+}
+
+// A re-test that could not be prepared says nothing about the path, so it
+// must not confirm the fault.
+func TestRetestThatFailedSetupIsDropped(t *testing.T) {
+	shortFollowUpGap(t)
+	r, p := runner(t, prepFailing(t, true, 2, http.StatusServiceUnavailable), server(t, false))
+	rep := r.Run(context.Background(), p)
+	if !rep.Result.Fault() {
+		t.Fatal("the stalled connection gave no verdict")
+	}
+	shown := 0
+	for _, b := range rep.Batches {
+		if b.SetupErr != "" {
+			shown++
+		}
+	}
+	if shown == 0 {
+		t.Fatal("no re-test failed its setup; the test does not test anything")
+	}
+	for _, rt := range rep.Retests {
+		if rt.Target == "cdn" {
+			t.Errorf("re-test that failed its setup kept: %+v", rt)
+		}
+	}
+	if ev := strings.Join(rep.Result.Verdicts[0].Evidence, "\n"); !strings.Contains(ev, "not repeated on the same target") {
+		t.Errorf("evidence = %q; a re-test that never started must not count as a reproduction", ev)
+	}
+}
+
+// A refusal of the pre-flight transfer puts the target on the refusal list
+// and ends its pre-flight: its other families are not asked as well.
+func TestPreflightRefusalStopsTheTarget(t *testing.T) {
+	var requests atomic.Int32
+	whole := server(t, false).Config.Handler
+	no := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		if r.Header.Get("Range") != "bytes=0-0" {
+			http.Error(w, "slow down", http.StatusTooManyRequests)
+			return
+		}
+		whole.ServeHTTP(w, r)
+	}))
+	t.Cleanup(no.Close)
+	r, p := runner(t, no, server(t, false))
+	// The same family twice stands in for two families: loopback has no
+	// second one everywhere.
+	p.Downloads[0].Families = []string{"ipv4", "ipv4"}
+	rep := r.Run(context.Background(), p)
+	if code, ok := r.Env.Budget.Refused("cdn"); !ok || code != http.StatusTooManyRequests {
+		t.Errorf("refusal list: %d, %v; want cdn listed with 429", code, ok)
+	}
+	if n := requests.Load(); n != 2 {
+		t.Errorf("%d requests to the refusing target; want its pre-flight to stop at the refusal, after 2", n)
+	}
+	var why []string
+	for _, s := range rep.Skipped {
+		if strings.HasPrefix(s.What, "cdn") {
+			why = append(why, s.Why)
+		}
+	}
+	if len(why) != 1 || !strings.Contains(why[0], "answered HTTP 429") || strings.Contains(why[0], "Range support") {
+		t.Errorf("skip reasons = %q; want the refusal named once, not a missing feature", why)
+	}
+}
+
+// Fixed-port repeats run one after another, so the first refusal can and
+// must end them.
+func TestSequentialRepeatsStopAtARefusal(t *testing.T) {
+	cdn, refused := refusing(t, 0, false)
+	r, p := runner(t, cdn, server(t, false))
+	b := r.Env.RunParallel(context.Background(), p.Downloads[0], "ipv4", probe.BatchOpts{LocalPort: 47556, Flows: 4, Retest: "fixed_port"})
+	if b.Refused != http.StatusTooManyRequests || len(b.Conns) != 1 {
+		t.Errorf("refused %d, %d connections; want 429 after one", b.Refused, len(b.Conns))
+	}
+	if n := refused.Load(); n != 1 {
+		t.Errorf("the target refused %d requests; want the repeats to stop after the first", n)
+	}
+}
+
+// A target that refused a re-test is left alone: no ping to its server and
+// no traceroute either.
+func TestRefusedTargetGetsNoMoreFollowUp(t *testing.T) {
+	privs := probe.DetectPrivileges()
+	if !privs.ICMP {
+		t.Skipf("ICMP not permitted for this user here: %s", privs.ICMPWhy)
+	}
+	shortFollowUpGap(t)
+	cdn, refused := refusing(t, 8, true)
+	r, p := runner(t, cdn, server(t, false))
+	r.Privs.ICMP = true
+	rep := r.Run(context.Background(), p)
+	if refused.Load() == 0 {
+		t.Fatal("no re-test was refused; the test does not test anything")
+	}
+	if len(rep.ServerPings) != 0 {
+		t.Errorf("server pings = %+v; want none to a target that refused a re-test", rep.ServerPings)
+	}
+}
+
+// Follow-ups go first to the targets with bad connections, and re-test a
+// bad connection when there is one: a reset alone starts a follow-up, but
+// it is not what a verdict about bad connections rests on.
+func TestSuspectsPreferBadConnections(t *testing.T) {
+	conn := func(batch, class, remote string, mbps float64) *record.Conn {
+		return &record.Conn{Batch: batch, Class: class, Remote: remote, GoodputMbps: mbps}
+	}
+	a := &config.Target{Name: "a", Kind: config.KindHTTPParallel}
+	b := &config.Target{Name: "b", Kind: config.KindHTTPParallel}
+	batches := []*probe.Batch{
+		{Target: b, Conns: []*record.Conn{
+			conn("b-1", record.ClassReset, "192.0.2.9:443", 0.01), conn("b-1", record.ClassReset, "192.0.2.9:443", 0.02),
+			conn("b-1", record.ClassReset, "192.0.2.9:443", 0.03), conn("b-1", record.ClassOK, "192.0.2.9:443", 700)}},
+		{Target: a, Conns: []*record.Conn{
+			conn("b-2", record.ClassReset, "192.0.2.1:443", 0.01), conn("b-2", record.ClassStalled, "192.0.2.1:443", 0.17),
+			conn("b-2", record.ClassOK, "192.0.2.1:443", 700)}},
+	}
+	list := suspects(batches)
+	if len(list) != 2 || list[0].t.Name != "a" || list[1].t.Name != "b" {
+		t.Fatalf("suspects = %+v; want a, which had a bad connection, before b, which had resets only", list)
+	}
+	if c := list[0].conn; c.Class != record.ClassStalled {
+		t.Errorf("a is re-tested on its %s connection; want the stalled one", c.Class)
+	}
+	if c := list[1].conn; c.Class != record.ClassReset || c.GoodputMbps != 0.01 {
+		t.Errorf("b is re-tested on %+v; want its slowest reset connection", c)
 	}
 }

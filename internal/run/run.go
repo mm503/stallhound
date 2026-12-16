@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"net/url"
 	"os"
 	"slices"
 	"strings"
@@ -190,10 +191,15 @@ func (r *Runner) Run(ctx context.Context, p Plan) *Report {
 		if ctx.Err() != nil {
 			break
 		}
-		if _, obs := r.Env.RunNDT7(ctx, t); obs != nil && obs.NDT != nil {
-			n := obs.NDT
-			st.note("M-Lab NDT (%s): download %.0f Mbps, upload %.0f Mbps", n.Server, n.DownloadMbps, n.UploadMbps)
+		conns, obs := r.Env.RunNDT7(ctx, t)
+		if ctx.Err() != nil {
+			break // cut short by Ctrl-C
 		}
+		server := ""
+		if obs != nil && obs.NDT != nil {
+			server = obs.NDT.Server
+		}
+		st.note("%s", ndtNote(server, conns))
 	}
 	r.lineSpeed(st)
 	if r.Opts.FollowUps && ctx.Err() == nil {
@@ -238,6 +244,9 @@ func (r *Runner) validate(ctx context.Context, st *runState, p Plan) Plan {
 		for i, t := range ts {
 			wg.Go(func() {
 				for _, f := range t.Families {
+					if _, refused := r.Env.Budget.Refused(t.Name); refused {
+						break // it turned one family away: do not ask it again
+					}
 					err := r.Env.Validate(ctx, t, f)
 					var (
 						nf *probe.ErrNoFamily
@@ -575,7 +584,7 @@ func (r *Runner) savePcap(st *runState) {
 		err = cerr
 	}
 	if err != nil {
-		st.skip("--pcap", err.Error())
+		st.skip("--pcap", fmt.Sprintf("%s is incomplete, with %d packets: %v", r.Opts.Pcap, n, err))
 		return
 	}
 	st.rep.PcapPath = r.Opts.Pcap
@@ -618,17 +627,73 @@ func nextSteps(rep *Report, capturing bool) []string {
 		}
 		for _, c := range b.Conns {
 			if c.Retest == "" && (record.IsBad(c.Class) || c.Class == record.ClassReset) {
-				target = " " + b.Target.Name
+				target = " " + shellQuote(targetArg(b.Target))
 				break
 			}
 		}
 	}
+	cmd := "stallhound check"
+	if rep.Options.Config != "" {
+		cmd += " --config " + shellQuote(rep.Options.Config)
+	}
 	var out []string
 	if !capturing {
-		out = append(out, "sudo stallhound check --pcap fault.pcap"+target)
+		out = append(out, "sudo "+cmd+" --pcap fault.pcap"+target)
 	}
 	if rep.Options.Repeat == 1 {
-		out = append(out, "stallhound check --repeat 10"+target)
+		out = append(out, cmd+" --repeat 10"+target)
 	}
 	return out
+}
+
+// targetArg is the command-line argument that selects t again: its name,
+// or for a URL given on the command line that URL, which no name stands
+// for. A password in the URL is not printed.
+func targetArg(t *config.Target) string {
+	if t.Arg == "" {
+		return t.Name
+	}
+	if u, err := url.Parse(t.Arg); err == nil && u.User != nil {
+		if _, has := u.User.Password(); has {
+			return u.Redacted()
+		}
+	}
+	return t.Arg
+}
+
+// shellQuote returns s as one shell word, quoted only when it has to be.
+func shellQuote(s string) string {
+	safe := s != ""
+	for _, r := range s {
+		if !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || strings.ContainsRune("_@%+=:,./-", r)) {
+			safe = false
+			break
+		}
+	}
+	if safe {
+		return s
+	}
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+}
+
+// ndtNote is the line that reports an M-Lab test. A direction that failed
+// is named as failed, with the reason: it has no speed.
+func ndtNote(server string, conns []*record.Conn) string {
+	var parts []string
+	for _, c := range conns {
+		if c.Class == record.ClassFailed || !c.Complete {
+			why := c.Err
+			if why == "" {
+				why = "no measurement"
+			}
+			parts = append(parts, fmt.Sprintf("%s failed (%s)", c.Direction, why))
+			continue
+		}
+		parts = append(parts, fmt.Sprintf("%s %.0f Mbps", c.Direction, c.GoodputMbps))
+	}
+	name := "M-Lab NDT"
+	if server != "" {
+		name += " (" + server + ")"
+	}
+	return name + ": " + strings.Join(parts, ", ")
 }

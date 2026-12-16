@@ -24,6 +24,9 @@ type Options struct {
 	FollowUps bool
 	Controls  bool   // add a control target when targets are named
 	Pcap      string // save captured probe packets here
+	// Config is the --config path as given, or empty. The commands the run
+	// suggests repeat it.
+	Config string
 }
 
 // DefaultOptions are the options of a bare `stallhound`.

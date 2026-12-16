@@ -44,11 +44,25 @@ func UploadLossy(c *record.Conn, th config.Classify) bool {
 	return c.UploadLoss != nil && *c.UploadLoss > th.UploadRetransRatio && Hurt(c) && !Saturated(c)
 }
 
+// unmeasured reports a record that never transferred data: the batch could
+// not be prepared, or the connection failed before the first byte.
+func unmeasured(c *record.Conn) bool {
+	if c.Stage == record.StageSetup {
+		return true
+	}
+	switch c.ErrKind {
+	case record.ErrConnect, record.ErrTLS, record.ErrTTFB, record.ErrHTTP, record.ErrDNS, record.ErrSetup:
+		return true
+	}
+	return false
+}
+
 // Class applies the connection-class rules; the first match wins.
 func Class(c *record.Conn, batchMedian float64, th config.Classify) string {
-	switch c.ErrKind {
-	case record.ErrConnect, record.ErrTLS, record.ErrTTFB, record.ErrHTTP:
+	if unmeasured(c) {
 		return record.ClassFailed
+	}
+	switch c.ErrKind {
 	case record.ErrReset:
 		return record.ClassReset
 	}
@@ -83,9 +97,7 @@ func Batch(conns []*record.Conn, th config.Classify) Stats {
 	st := Stats{Shares: map[string]float64{}}
 	var rates []float64
 	for _, c := range conns {
-		switch c.ErrKind {
-		case record.ErrConnect, record.ErrTLS, record.ErrTTFB, record.ErrHTTP:
-		default:
+		if !unmeasured(c) {
 			rates = append(rates, c.GoodputMbps)
 		}
 	}

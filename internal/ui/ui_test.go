@@ -452,3 +452,34 @@ func TestLiveAsk(t *testing.T) {
 		t.Error("Ask did not return the answer")
 	}
 }
+
+// A batch that could not be prepared measured no connection: it is shown as
+// not started, with the reason, not as one bad connection of one.
+func TestBatchThatCouldNotStart(t *testing.T) {
+	rep := report(false)
+	c := &record.Conn{Target: "debian-fastly", Group: "fastly", Family: "ipv4", Stage: record.StageSetup,
+		ErrKind: record.ErrHTTP, Err: "resolving deb.debian.org: HTTP 503", Class: record.ClassFailed}
+	b := &probe.Batch{ID: "b-1", Family: "ipv4", Conns: []*record.Conn{c}, SetupErr: c.Err,
+		Target: &config.Target{Name: "debian-fastly", Group: "fastly", Kind: config.KindHTTPParallel}}
+	rep.Batches[0] = b
+	var buf bytes.Buffer
+	Final(&buf, rep, false, false)
+	row := ""
+	for _, line := range strings.Split(buf.String(), "\n") {
+		if strings.HasPrefix(line, "debian-fastly") {
+			row = line
+		}
+	}
+	if !strings.Contains(row, "could not start") || !strings.Contains(row, "HTTP 503") || strings.Contains(row, "1 (failed)") {
+		t.Errorf("final row = %q; want it shown as not started, with the reason", row)
+	}
+	line := batchLine(b, nil)
+	if !strings.Contains(line, "could not start: resolving deb.debian.org: HTTP 503") || strings.Contains(line, "conns") {
+		t.Errorf("batch line = %q; want it shown as not started, with no connection count", line)
+	}
+	buf.Reset()
+	writeEvent(&buf, run.BatchDone{Batch: b}, palette{})
+	if strings.Contains(buf.String(), "#1") {
+		t.Errorf("plain output lists a connection for a batch that opened none:\n%s", buf.String())
+	}
+}

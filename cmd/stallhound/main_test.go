@@ -30,7 +30,7 @@ func serve(t *testing.T, stallFirst bool) string {
 			end, _ = strconv.Atoi(v)
 		}
 		n := end + 1
-		w.Header().Set("Content-Range", fmt.Sprintf("bytes 0-%d/%d", end, n))
+		w.Header().Set("Content-Range", fmt.Sprintf("bytes 0-%d/%d", end, 64<<20))
 		w.Header().Set("Content-Length", strconv.Itoa(n))
 		w.WriteHeader(http.StatusPartialContent)
 		if stallFirst && n == 2<<20 && stalled.CompareAndSwap(false, true) {

@@ -51,7 +51,9 @@ func (e *Env) FollowUps(ctx context.Context, s FollowUpSpec) ([]record.Retest, [
 			return
 		}
 		batches = append(batches, b)
-		out = append(out, summarizeRetest(kind, t, edge, fam, o.LocalPort, note, b))
+		r := summarizeRetest(kind, t, edge, fam, o.LocalPort, note, b)
+		r.Source = s.Conn.Batch // the batch this follows up on
+		out = append(out, r)
 	}
 	run(record.RetestEdgePin, family, BatchOpts{PinIP: edge}, "")
 	run(record.RetestOtherEdges, family, BatchOpts{ExcludeIP: edge}, "")
@@ -79,6 +81,11 @@ func summarizeRetest(kind string, t *config.Target, edge netip.Addr, fam string,
 	var sum float64
 	n, refused := 0, 0
 	for _, c := range b.Conns {
+		if c.Stage == record.StageSetup {
+			// The re-test could not be prepared: nothing was measured.
+			r.Total--
+			continue
+		}
 		if kind == record.RetestFixedPort && c.ErrKind == record.ErrConnect {
 			// Reusing one port to one server can be refused while the
 			// previous connection lingers in a NAT or TIME_WAIT table.

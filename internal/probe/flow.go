@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptrace"
 	"net/netip"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -172,15 +173,28 @@ func (e *Env) RunFlow(ctx context.Context, s FlowSpec) *FlowResult {
 			io.Copy(io.Discard, io.LimitReader(resp.Body, 1<<20))
 			rec.Complete = true
 		default:
-			bodyBytes, err = readBody(ctx, resp.Body, s)
-			want := resp.ContentLength
+			want, why := expectedBody(resp, s)
+			if why != "" {
+				// Not the bytes this flow measures: a failure of the object,
+				// not of the path. The body is left unread.
+				rec.ErrKind, rec.Err = record.ErrHTTP, why
+				break
+			}
+			bodyBytes, err = readBody(ctx, resp.Body, s, want)
 			switch {
+			case err == nil && want > 0 && bodyBytes < want:
+				// The server ended the body early without breaking the
+				// connection: the object is shorter than the range.
+				rec.ErrKind, rec.Err = record.ErrHTTP, fmt.Sprintf("the server sent %d of the %d bytes asked for", bodyBytes, want)
+			case err == nil && want > 0 && bodyBytes > want:
+				bodyBytes = want
+				rec.ErrKind, rec.Err = record.ErrHTTP, fmt.Sprintf("the server sent more than the %d bytes asked for", want)
 			case err == nil:
 				rec.Complete = true
 			case s.HoldFor && ctx.Err() != nil:
 				rec.Complete = true
 			case ctx.Err() != nil:
-				rec.ErrKind, rec.Err = record.ErrTimeout, fmt.Sprintf("incomplete after %s: %d of %d bytes", s.Timeout, bodyBytes, want)
+				rec.ErrKind, rec.Err = record.ErrTimeout, fmt.Sprintf("incomplete after %s: %d of %d bytes", s.Timeout, bodyBytes, resp.ContentLength)
 			default:
 				rec.ErrKind, rec.Err = record.ErrReset, err.Error()
 			}
@@ -272,8 +286,50 @@ func lastField(series []tcpinfo.Sample, f tcpinfo.Field) (uint64, bool) {
 	return series[len(series)-1].Get(f)
 }
 
-// readBody drains the response, pacing reads when a rate cap is set.
-func readBody(ctx context.Context, r io.Reader, s FlowSpec) (int64, error) {
+// expectedBody is how many bytes a bounded download's response has to carry,
+// or why the response is not the transfer the flow asked for. It is 0 for a
+// transfer with no fixed size: a whole object, or one held for its duration.
+func expectedBody(resp *http.Response, s FlowSpec) (want int64, why string) {
+	if s.Range <= 0 || s.HoldFor {
+		return 0, ""
+	}
+	n := resp.ContentLength
+	switch resp.StatusCode {
+	case http.StatusPartialContent:
+		if cr := resp.Header.Get("Content-Range"); cr != "" && !strings.HasPrefix(cr, "bytes 0-") {
+			return 0, fmt.Sprintf("the server sent another range than the one asked for (%s)", cr)
+		}
+		switch {
+		case n >= 0 && n < s.Range:
+			return 0, fmt.Sprintf("the server sent %d of the %d bytes asked for", n, s.Range)
+		case n > s.Range:
+			return 0, fmt.Sprintf("the server sent more than the %d bytes asked for", s.Range)
+		}
+		return s.Range, ""
+	case http.StatusOK:
+		// A server that ignores Range is still measured when the URL itself
+		// bounds the object to about the size asked for
+		// (speed.cloudflare.com/__down); Validate accepts the same.
+		switch {
+		case n >= min(s.Range, 1<<20) && n <= s.Range*3/2:
+			return n, ""
+		case n < 0:
+			return 0, "the server ignored the range and sent the whole object, of unknown length"
+		case n > s.Range:
+			return 0, fmt.Sprintf("the server ignored the range and sent the whole object (%d bytes)", n)
+		}
+		return 0, fmt.Sprintf("the server sent %d of the %d bytes asked for", n, s.Range)
+	}
+	return 0, "HTTP " + resp.Status
+}
+
+// readBody drains the response, pacing reads when a rate cap is set. With
+// want above 0 it reads at most one byte more than that, so a server that
+// sends more than was asked for is noticed without being downloaded.
+func readBody(ctx context.Context, r io.Reader, s FlowSpec, want int64) (int64, error) {
+	if want > 0 {
+		r = io.LimitReader(r, want+1)
+	}
 	buf := make([]byte, 256<<10)
 	var total int64
 	t0 := time.Now()

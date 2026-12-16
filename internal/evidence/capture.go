@@ -143,10 +143,12 @@ func Filter(lo, hi, snap int) []bpf.Instruction {
 const (
 	chunkSize = 1 << 20
 	recHeader = 14 // 8 timestamp, 4 wire length, 2 captured length
-	// lingerAfterClose keeps a port registered briefly so the closing
-	// FIN and RST packets are still captured.
-	lingerAfterClose = 3 * time.Second
 )
+
+// lingerAfterClose keeps a closed connection's port registered briefly so
+// its closing FIN and RST packets are still captured. A variable so tests
+// can shorten it.
+var lingerAfterClose = 3 * time.Second
 
 type chunk struct {
 	buf           []byte
@@ -154,7 +156,7 @@ type chunk struct {
 }
 
 type flowReg struct {
-	remote netip.AddrPort // zero until the connection is established
+	remote netip.AddrPort // the endpoint the port connects to
 	gen    uint64
 }
 
@@ -181,7 +183,21 @@ type tail struct {
 	m     Match
 	w     *pcapgo.Writer
 	until time.Time
-	n     int
+	n     int   // packets written
+	err   error // the first write error; nothing is written after it
+}
+
+// write appends one packet to the dump, counting it only when it was
+// written, and keeps the first error.
+func (t *tail) write(ts time.Time, origLen int, data []byte) {
+	if t.err != nil {
+		return
+	}
+	if err := t.w.WritePacket(gopacket.CaptureInfo{Timestamp: ts, CaptureLength: len(data), Length: origLen}, data); err != nil {
+		t.err = err
+		return
+	}
+	t.n++
 }
 
 // Capturer holds the last window of probe traffic in memory and writes the
@@ -233,20 +249,21 @@ func (c *Capturer) stopped(err error) {
 	}
 }
 
-// Register marks a local port as a probe connection being dialled.
-func (c *Capturer) Register(port int) {
+// Register marks a local port as a probe connection about to be dialled to
+// remote. The match is exact from the start: a port alone would also match
+// any other traffic that happens to use it.
+func (c *Capturer) Register(port int, remote netip.AddrPort) {
 	c.regMu.Lock()
 	c.gen++
-	c.reg[uint16(port)] = &flowReg{gen: c.gen}
+	c.reg[uint16(port)] = &flowReg{remote: netip.AddrPortFrom(remote.Addr().Unmap(), remote.Port()), gen: c.gen}
 	c.regMu.Unlock()
 }
 
-// Connected records the remote endpoint, which makes the match exact.
-func (c *Capturer) Connected(port int, remote netip.AddrPort) {
+// Forget drops the port at once: its connection never opened, so there are
+// no closing packets to wait for.
+func (c *Capturer) Forget(port int) {
 	c.regMu.Lock()
-	if r := c.reg[uint16(port)]; r != nil {
-		r.remote = netip.AddrPortFrom(remote.Addr().Unmap(), remote.Port())
-	}
+	delete(c.reg, uint16(port))
 	c.regMu.Unlock()
 }
 
@@ -272,10 +289,10 @@ func (c *Capturer) Release(port int) {
 func (c *Capturer) ours(p packet) bool {
 	c.regMu.RLock()
 	defer c.regMu.RUnlock()
-	if r := c.reg[p.src.Port()]; r != nil && (!r.remote.IsValid() || r.remote == p.dst) {
+	if r := c.reg[p.src.Port()]; r != nil && r.remote == p.dst {
 		return true
 	}
-	if r := c.reg[p.dst.Port()]; r != nil && (!r.remote.IsValid() || r.remote == p.src) {
+	if r := c.reg[p.dst.Port()]; r != nil && r.remote == p.src {
 		return true
 	}
 	return false
@@ -325,8 +342,7 @@ func (c *Capturer) ingest(ts time.Time, origLen int, data []byte) {
 			continue
 		}
 		if t.m.flow(p) || t.m.tail(p) {
-			t.w.WritePacket(gopacket.CaptureInfo{Timestamp: ts, CaptureLength: len(data), Length: origLen}, data)
-			t.n++
+			t.write(ts, origLen, data)
 		}
 		live = append(live, t)
 	}
@@ -340,7 +356,8 @@ func (c *Capturer) DumpAll(w io.Writer) (int, error) {
 
 // Dump writes the affected flow's packets from the ring to w as a pcap, then
 // keeps appending that flow's and its edge's probe packets for tailFor.
-// It returns the number of packets written.
+// It returns the number of packets written and the first write error, after
+// which it writes nothing more.
 func (c *Capturer) Dump(w io.Writer, m Match, tailFor time.Duration) (int, error) {
 	pw := pcapgo.NewWriter(w)
 	if err := pw.WriteFileHeader(uint32(c.cfg.SnapLen), layers.LinkTypeEthernet); err != nil {
@@ -359,8 +376,7 @@ func (c *Capturer) Dump(w io.Writer, m Match, tailFor time.Duration) (int, error
 				p.src = netip.AddrPortFrom(p.src.Addr().Unmap(), p.src.Port())
 				p.dst = netip.AddrPortFrom(p.dst.Addr().Unmap(), p.dst.Port())
 				if m.flow(p) {
-					pw.WritePacket(gopacket.CaptureInfo{Timestamp: ts, CaptureLength: n, Length: origLen}, data)
-					t.n++
+					t.write(ts, origLen, data)
 				}
 			}
 		}
@@ -382,5 +398,5 @@ func (c *Capturer) Dump(w io.Writer, m Match, tailFor time.Duration) (int, error
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return t.n, nil
+	return t.n, t.err
 }

@@ -106,3 +106,40 @@ func TestRejectsBadConfig(t *testing.T) {
 		}
 	}
 }
+
+// Counts, rates, durations and lengths that are zero-or-less after the
+// defaults are applied are refused: they would otherwise reach the probes
+// as a slice length, a ticker interval or a command argument.
+func TestRejectsOutOfRangeValues(t *testing.T) {
+	const dl = `{name: a, kind: http_parallel, url: "https://example.com/f"`
+	for name, y := range map[string]string{
+		"negative flows":           "targets: [" + dl + ", flows: -1}]",
+		"negative timeout":         "targets: [" + dl + ", timeout: -5s}]",
+		"negative ping rate":       "targets: [{name: a, kind: icmp, addr: 1.1.1.1, rate: -1}]",
+		"negative long duration":   `targets: [{name: a, kind: http_long, url: "https://example.com/f", duration: -1m}]`,
+		"negative rate cap":        `targets: [{name: a, kind: http_long, url: "https://example.com/f", rate_mbps: -3}]`,
+		"negative upload timeout":  `targets: [{name: a, kind: upload, url: "https://example.com/f", timeout: -1}]`,
+		"negative connect timeout": "targets: [{name: a, kind: tcp_connect, addr: \"example.com:443\", timeout: -1s}]",
+		"negative sample interval": "sampling: {tcp_info_interval: -100ms}",
+		"negative snap length":     "capture: {snap_len: -1}",
+		"snap length too short":    "capture: {snap_len: 40}",
+		"snap length too long":     "capture: {snap_len: 70000}",
+		"negative capture seconds": "plugins: {wan_capture: {ssh: admin@fw, interface: igb0, seconds: -5}}",
+	} {
+		if _, err := Parse([]byte(y)); err == nil {
+			t.Errorf("%s: accepted", name)
+		} else if !strings.HasPrefix(err.Error(), "config:") {
+			t.Errorf("%s: error %q lacks context", name, err)
+		}
+	}
+	// The limits themselves are allowed.
+	for name, y := range map[string]string{
+		"one flow":      "targets: [" + dl + ", flows: 1}]",
+		"sixteen flows": "targets: [" + dl + ", flows: 16}]",
+		"short snap":    "capture: {snap_len: 96}",
+	} {
+		if _, err := Parse([]byte(y)); err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+}

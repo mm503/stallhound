@@ -157,6 +157,9 @@ type Target struct {
 	// TLS forces or disables the TLS handshake for tcp_connect; by default it
 	// is done on port 443.
 	TLS *bool `yaml:"tls"`
+	// Arg is the URL as given on the command line, for a target made from
+	// one; empty for a configured target, which its name stands for.
+	Arg string `yaml:"-"`
 }
 
 type Capture struct {
@@ -418,6 +421,17 @@ func (c *Config) validate() error {
 	if a := c.Plugins.AltPath; a != nil && net.ParseIP(a.SourceIP) == nil {
 		return fmt.Errorf("plugins.alt_path.source_ip %q is not an IP address", a.SourceIP)
 	}
+	if d := c.Sampling.TCPInfoInterval; d <= 0 {
+		return fmt.Errorf("sampling.tcp_info_interval %s: must be above zero", d.D())
+	}
+	// The packet parser needs the link, IP and TCP headers; the ring stores
+	// each packet's length in 16 bits.
+	if n := c.Capture.SnapLen; n < minSnapLen || n > maxSnapLen {
+		return fmt.Errorf("capture.snap_len %d: must be between %d and %d", n, minSnapLen, maxSnapLen)
+	}
+	if w := c.Plugins.WANCapture; w != nil && w.Seconds < 1 {
+		return fmt.Errorf("plugins.wan_capture.seconds %d: must be at least 1", w.Seconds)
+	}
 	seen := map[string]bool{}
 	for i := range c.Targets {
 		t := &c.Targets[i]
@@ -457,11 +471,51 @@ func (c *Config) validate() error {
 				return fmt.Errorf("target %s: families lists only ipv6, but ipv6 is off", t.Name)
 			}
 		}
+		if err := t.checkRanges(); err != nil {
+			return fmt.Errorf("target %s: %w", t.Name, err)
+		}
 		if t.Auth != "" && t.Auth != "ghcr_anonymous" {
 			return fmt.Errorf("target %s: unknown auth %q", t.Name, t.Auth)
 		}
 		if v := t.RateLimitViolation(); v != "" {
 			return fmt.Errorf("target %s: %s", t.Name, v)
+		}
+	}
+	return nil
+}
+
+// Bounds of capture.snap_len.
+const (
+	minSnapLen = 96
+	maxSnapLen = 65535
+)
+
+// checkRanges refuses counts, rates and durations that are zero or less
+// once the defaults are in: the probes use them as slice lengths, deadlines
+// and intervals. The upper limits are in RateLimitViolation.
+func (t *Target) checkRanges() error {
+	positive := func(key string, d Duration) error {
+		if d <= 0 {
+			return fmt.Errorf("%s %s: must be above zero", key, d.D())
+		}
+		return nil
+	}
+	switch t.Kind {
+	case KindHTTPParallel:
+		if t.Flows < 1 {
+			return fmt.Errorf("flows %d: must be between 1 and 16", t.Flows)
+		}
+		return positive("timeout", t.Timeout)
+	case KindHTTPLong:
+		if t.RateMbps <= 0 {
+			return fmt.Errorf("rate_mbps %g: must be above zero", t.RateMbps)
+		}
+		return positive("duration", t.Duration)
+	case KindUpload, KindTCPConnect:
+		return positive("timeout", t.Timeout)
+	case KindICMP:
+		if t.Rate <= 0 {
+			return fmt.Errorf("rate %g: must be above zero, and at most 5 per second", t.Rate)
 		}
 	}
 	return nil
@@ -510,7 +564,7 @@ func (c *Config) NewURLTarget(name, url string) (Target, error) {
 	if !strings.HasPrefix(url, "http://") && !strings.HasPrefix(url, "https://") {
 		return Target{}, fmt.Errorf("%q is not an http or https URL", url)
 	}
-	t := Target{Name: name, Group: "adhoc", Kind: KindHTTPParallel, URL: url}
+	t := Target{Name: name, Group: "adhoc", Kind: KindHTTPParallel, URL: url, Arg: url}
 	t.applyDefaults()
 	if !c.IPv6Enabled() {
 		t.Families = []string{"ipv4"}

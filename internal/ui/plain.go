@@ -34,8 +34,10 @@ func writeEvent(w io.Writer, e run.Event, pal palette) {
 	case run.Note:
 		fmt.Fprintf(w, "note     %s\n", e.Text)
 	case run.BatchDone:
-		for i, c := range e.Batch.Conns {
-			fmt.Fprintln(w, pal.class(c.Class, connLine(i, c)))
+		if e.Batch.SetupErr == "" { // else there are no connections to list
+			for i, c := range e.Batch.Conns {
+				fmt.Fprintln(w, pal.class(c.Class, connLine(i, c)))
+			}
 		}
 		fmt.Fprintln(w, batchLine(e.Batch, e.Ping))
 	}
@@ -70,6 +72,10 @@ func batchLine(b *probe.Batch, ps *run.PingSummary) string {
 	}
 	line := fmt.Sprintf("%s  %s  %d conns  total %s  per conn %s  %s%s", b.Target.Name, famName(b.Family),
 		len(b.Conns), totalText(b), medianText(b), badText, kind)
+	if b.SetupErr != "" && b.Refused == 0 {
+		// No connection opened, so there is nothing to count or rate.
+		line = fmt.Sprintf("%s  %s  could not start: %s%s", b.Target.Name, famName(b.Family), b.SetupErr, kind)
+	}
 	if ps != nil && ps.Loss56 != nil {
 		line += fmt.Sprintf("  ping loss %s", pct(*ps.Loss56))
 		if ps.RTTMs != nil && ps.IdleRTTMs != nil {

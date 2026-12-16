@@ -57,3 +57,15 @@ func TestBatch(t *testing.T) {
 		t.Errorf("classes = %s, %s", conns[0].Class, conns[1].Class)
 	}
 }
+
+// A batch that failed while it was being prepared is failed whatever went
+// wrong, and has no rate to add to the batch median.
+func TestSetupFailureIsFailed(t *testing.T) {
+	for _, kind := range []string{record.ErrDNS, record.ErrSetup, record.ErrReset, record.ErrTimeout} {
+		c := &record.Conn{Stage: record.StageSetup, ErrKind: kind}
+		st := Batch([]*record.Conn{c}, config.Default().Classify)
+		if c.Class != record.ClassFailed || st.BadShare != 1 {
+			t.Errorf("%s: class %s, bad share %v; want failed, 1", kind, c.Class, st.BadShare)
+		}
+	}
+}
