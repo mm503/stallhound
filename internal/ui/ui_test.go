@@ -78,7 +78,7 @@ func report(fault bool) *run.Report {
 		Pings: []assess.Ping{{Target: "icmp-github", Size: 56, Loss: 0, RTTMs: new(4.1)}}}, config.Default().Classify)
 	if fault {
 		rep.LineMbps = bs[1].TotalMbps // estimated from the run
-		rep.Retests = []record.Retest{{Kind: record.RetestFixedPort, Group: "fastly", LocalPort: 50123, Total: 5, Bad: 3}}
+		rep.Retests = []record.Retest{{Kind: record.RetestFixedPort, Target: "debian-fastly", Group: "fastly", LocalPort: 50123, Total: 5, Bad: 3}}
 		rep.Next = []string{"stallhound check --repeat 10 debian-fastly"}
 	}
 	return rep
@@ -88,6 +88,55 @@ func TestFinalFault(t *testing.T) {
 	var buf bytes.Buffer
 	Final(&buf, report(true), false, false)
 	golden(t, "final_fault", buf.String())
+}
+
+// The independent test servers can be the affected group. The final screen
+// then says so in plain words and names the targets, and the follow-up list
+// says which target each re-test was for, lined up even with long IPv6
+// edges.
+func TestFinalAffectedTestServers(t *testing.T) {
+	crawling := sim.Flow{Mbps: 2, OOO: 0.15, Incomplete: true}
+	bs := []*probe.Batch{
+		batch(1, "cloudflare-down", "cloudflare", "104.16.248.249", sim.Flows(8, 0, sim.OK)...),
+		batch(2, "hetzner-ash", config.ControlGroup, "5.161.7.195", sim.Flows(2, 1, sim.Flow{Mbps: 104, OOO: 0.34, StallMs: 1300})...),
+		batch(3, "leaseweb-dal", config.ControlGroup, "209.58.159.68", sim.Flows(8, 8, crawling)...),
+		batch(4, "clouvider-dal", config.ControlGroup, "2.56.188.136", sim.Flows(8, 8, crawling)...),
+	}
+	rep := &run.Report{Options: run.DefaultOptions(), Batches: bs, Pings: map[string]*run.PingSummary{},
+		ServerPings: []assess.ServerPing{
+			{Target: "clouvider-dal", Group: config.ControlGroup, Addr: "2a0b:f302:2:2::2", Sent: 40, Recv: 35, RTTMs: new(54.9)},
+			{Target: "leaseweb-dal", Group: config.ControlGroup, Addr: "2606:9880:2100:a00e::77", Sent: 40, Recv: 0},
+		},
+		Retests: []record.Retest{
+			{Kind: record.RetestEdgePin, Target: "clouvider-dal", Group: config.ControlGroup, Edge: "2a0b:f302:2:2::2", Total: 8, Bad: 8},
+			{Kind: record.RetestFixedPort, Target: "clouvider-dal", Group: config.ControlGroup, LocalPort: 47060, Total: 4, Bad: 4},
+			{Kind: record.RetestEdgePin, Target: "leaseweb-dal", Group: config.ControlGroup, Edge: "2606:9880:2100:a00e::77", Total: 8, Bad: 8},
+			{Kind: record.RetestFamilySwap, Target: "leaseweb-dal", Group: config.ControlGroup, Family: "ipv4", Total: 8, Bad: 7,
+				Note: "1 of 8 repeats could not connect"},
+		}}
+	var ab []assess.Batch
+	for _, b := range bs {
+		ab = append(ab, assess.Batch{Conns: b.Conns})
+	}
+	rep.Result = assess.Assess(assess.Run{Batches: ab, Retests: rep.Retests, ServerPings: rep.ServerPings}, config.Default().Classify)
+	var buf bytes.Buffer
+	Final(&buf, rep, false, false)
+	for _, want := range []string{
+		// Most affected first, with how much of each: one hampered
+		// connection must not read like a server where every one crawled.
+		"Affected  independent test servers: leaseweb-dal (8 of 8 bad), clouvider-dal (8 of 8 bad), hetzner-ash (1 of 2 bad)\n",
+		"\nFollow-ups\n" +
+			"  clouvider-dal  pinned to 2a0b:f302:2:2::2         8 of 8 bad\n" +
+			"  clouvider-dal  fixed source port 47060            4 of 4 bad\n" +
+			"  leaseweb-dal   pinned to 2606:9880:2100:a00e::77  8 of 8 bad\n" +
+			"  leaseweb-dal   over IPv4                          7 of 8 bad  (1 of 8 repeats could not connect)\n" +
+			"  clouvider-dal  ping 2a0b:f302:2:2::2              5 of 40 lost, 55 ms\n" +
+			"  leaseweb-dal   ping 2606:9880:2100:a00e::77       no reply to 40\n",
+	} {
+		if !strings.Contains(buf.String(), want) {
+			t.Errorf("want %q in\n%s", want, buf.String())
+		}
+	}
 }
 
 func TestFinalClean(t *testing.T) {
@@ -361,5 +410,45 @@ func TestFinalNoBatchFinished(t *testing.T) {
 	}
 	if strings.Contains(out, "No fault found") || strings.Contains(out, "--repeat") {
 		t.Errorf("claims no fault or hints at repeat:\n%s", out)
+	}
+}
+
+// A run the person stopped at a question says so, and gives no verdict:
+// nothing was tested.
+func TestFinalDeclined(t *testing.T) {
+	rep := &run.Report{Link: probe.Link{Iface: "en0", Kind: probe.LinkWiFi}, Declined: "you chose not to test over Wi-Fi",
+		Pings: map[string]*run.PingSummary{}}
+	var buf bytes.Buffer
+	Final(&buf, rep, false, false)
+	out := buf.String()
+	if !strings.Contains(out, "Stopped   you chose not to test over Wi-Fi; nothing was tested\n") {
+		t.Errorf("no Stopped line:\n%s", out)
+	}
+	if strings.Contains(out, "Verdict") || strings.Contains(out, "TARGET") {
+		t.Errorf("a run that tested nothing shows a table or a verdict:\n%s", out)
+	}
+}
+
+// A question prints above the live block, and nothing is redrawn under it
+// while it waits for the answer.
+func TestLiveAsk(t *testing.T) {
+	var buf bytes.Buffer
+	l := NewLive(&buf, 100, false)
+	l.batches["b-0001"] = &liveBatch{header: "debian-fastly  IPv4", flows: []*liveFlow{
+		{index: 0, remote: "151.101.2.132:443", want: 1 << 20, dialStart: time.Now(), src: fakeSource{}, lastGrow: time.Now()}}}
+	l.order = []string{"b-0001"}
+	l.Start()
+	defer l.Stop()
+	got := l.Ask("Continue? [Y/n] ", func() bool {
+		time.Sleep(3 * redrawEvery)
+		l.mu.Lock()
+		defer l.mu.Unlock()
+		if !strings.HasSuffix(buf.String(), "Continue? [Y/n] ") {
+			t.Errorf("something was drawn after the question:\n%q", buf.String())
+		}
+		return true
+	})
+	if !got {
+		t.Error("Ask did not return the answer")
 	}
 }

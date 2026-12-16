@@ -12,7 +12,9 @@ at a time has a chance of being caught, and a fault that shows up twice in
 the same stream counts as repeated (see below).
 
 Run it from a wired computer when you can. Wi-Fi is part of the path, and
-stallhound says so on the final screen when it is the link in use.
+stallhound says so on the final screen when it is the link in use. At a
+terminal it also asks before it starts (see
+[Questions before the run](#questions-before-the-run)).
 
 A default run moves about 2 GB. Use `--size 5MiB` or `-n 4` on a slow or
 metered connection.
@@ -48,6 +50,21 @@ per finished connection and batch instead, with no cursor movement.
 Ctrl-C stops the run; whatever finished is assessed, and anything it cut
 short is dropped. A second Ctrl-C quits at once, without the final screen.
 
+## Questions before the run
+
+When you run stallhound at a terminal, it asks before it goes on in two
+cases. Enter or `y` goes on; `n` stops, and nothing is tested.
+
+| Question | Why it asks |
+| --- | --- |
+| Continue over Wi-Fi? | Wi-Fi alone slows and stalls connections, and stallhound cannot tell that from your line. A wired connection gives a cleaner result. It asks before it sends anything |
+| Continue without a server? | A server answered the first request with HTTP 429 or 403: it is refusing requests from your address for now, usually after many tests in a short time. The run can go on without it, but if that server is the one you want to test, wait and run again |
+
+`-y` (or `--yes`) skips the questions and goes on. stallhound never asks when
+its input or output is not a terminal, so scripts and pipes run as before.
+A server that starts refusing later in the run is skipped without a
+question.
+
 ## Exit status
 
 | Code | When |
@@ -55,7 +72,7 @@ short is dropped. A second Ctrl-C quits at once, without the final screen.
 | 0 | No fault found |
 | 1 | A fault was found, even if Ctrl-C cut the run short |
 | 2 | A usage or configuration error, or no batch finished that could be assessed (every target skipped or refused); the final screen still says why |
-| 130 | Ctrl-C stopped the run and no fault was found |
+| 130 | Ctrl-C, or a no at a question, stopped the run and no fault was found |
 
 ## Reading the final screen
 
@@ -81,17 +98,22 @@ rest of the run, because a refusal says nothing about your connection.
 
 Below the table:
 
-- **Follow-ups**: the re-tests that ran (see below).
+- **Follow-ups**: the re-tests that ran (see below), and a ping to each
+  affected server.
 - **Verdict**: the fault pattern, or "No fault found". If no batch finished
   it says "No result: no batch finished".
 - **Where**: the part of the path the fault is most likely in.
 - **How sure**: low, medium or high.
-- **Affected**: the targets' groups the verdict applies to.
+- **Affected**: the groups the verdict applies to, each with its targets
+  that had bad connections and how many, the most affected first. The
+  built-in servers that are not on a content network are listed as
+  "independent test servers".
 - **Because**: the measurements behind the verdict.
 - **Hint**: a suggestion that is not a verdict. The one that exists today
   is shown when out-of-order packets appeared on every target: "If your
   firewall shapes traffic, disable the shaper and run stallhound again."
-- **Next**: commands that would settle it.
+- **Next**: commands that would settle it. With more than one verdict they
+  name a target of the one the run is surest of.
 - **Saved**: where `--pcap` wrote the capture, when it did.
 - **Moved**: how much data the run moved, and how long it took.
 
@@ -119,9 +141,20 @@ against the same target:
 | Other IP family | Whether only IPv4 or only IPv6 is affected |
 | Backup WAN | With the `alt_path` plugin: whether the same transfer is clean through your backup connection, which clears this computer, your LAN and the target |
 
+Then it pings the affected server itself for 8 seconds, with nothing else
+running. The pings shown next to each batch go to fixed hosts, so they can
+be clean while packets to one server are lost; this one says whether they
+are. A server that answers none of them is shown as "no reply": many do not
+answer pings, and that says nothing about the path.
+
 With `sudo`, it also runs a TCP traceroute to the affected server. Loss at
 hops in the middle usually means a router rate-limits its own replies; only
 loss at the last hop counts, and the screen shows only that.
+
+The re-tests add up to five batches against one server. A server that
+limits how often one address may test it (the Cloudflare speed test does)
+can answer the later ones, and your next run, with HTTP 429. stallhound then
+skips it and says so; wait a while before you test that server again.
 
 Use `--no-followup` to skip them.
 

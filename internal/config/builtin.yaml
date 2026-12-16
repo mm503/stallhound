@@ -9,7 +9,9 @@ targets:
   # Controls: servers that are not on a content network.
   - {name: leaseweb-dal, group: control, kind: http_parallel, url: "http://speedtest.dal13.us.leaseweb.net/1000mb.bin"}
   - {name: clouvider-dal, group: control, kind: http_parallel, url: "https://dal.speedtest.clouvider.net/1g.bin"}
-  - {name: hetzner-ash, group: control, kind: http_parallel, url: "https://ash-speed.hetzner.com/1GB.bin"}
+  # Hetzner answers HTTP 429 to a third concurrent connection from one
+  # address, so this batch has two.
+  - {name: hetzner-ash, group: control, kind: http_parallel, url: "https://ash-speed.hetzner.com/1GB.bin", flows: 2}
   # Runs only with --long.
   - {name: leaseweb-long, group: control, kind: http_long, url: "http://speedtest.dal13.us.leaseweb.net/10000mb.bin", families: [ipv4]}
   # Reachability.

@@ -21,6 +21,11 @@ func TestBuiltinOnly(t *testing.T) {
 	if got := c.Target("debian-fastly").Flows; got != 8 {
 		t.Errorf("defaults not applied to built-ins: flows = %d", got)
 	}
+	// Hetzner's speed-test servers answer HTTP 429 to a third concurrent
+	// connection from one address, so a default batch of 8 is always refused.
+	if got := c.Target("hetzner-ash").Flows; got != 2 {
+		t.Errorf("hetzner-ash flows = %d, want 2: the server refuses more at once", got)
+	}
 }
 
 func TestUserTargetReplacesBuiltin(t *testing.T) {

@@ -35,7 +35,7 @@ median of the connection's own batch.
 | `reset` | Reset or aborted mid-transfer |
 | `stalled` | Longest stall of 2 s or more |
 | `crawl` | Goodput under 10% of the batch median |
-| `lossy` | Out-of-order ratio over 2%, or upload loss ratio over 1%, at any speed, unless the batch filled the WAN itself (below) |
+| `lossy` | Out-of-order ratio over 2%, or upload loss ratio over 1%, on a connection it held back (below), unless the batch filled the WAN itself (below) |
 | `slow` | Goodput under 50% of the batch median |
 | `ok` | None of the above |
 
@@ -43,11 +43,36 @@ A transfer still incomplete at its deadline is not `failed`; it is classified
 by what it did, usually `stalled` or `crawl`. `stalled`, `crawl`, `lossy` and
 `failed` are the *bad* classes.
 
+### Loss that held a connection back
+
+The out-of-order ratio is not a loss rate. One lost packet puts everything
+in flight behind it out of order until the retransmission arrives, and the
+faster the connection, the more that is. Most transfers end their slow start
+by losing a few packets, so a fast, healthy download can show tens of
+percent and still finish in a second: 33% at 175 Mbps was measured on a
+healthy line.
+
+So the ratio makes a download `lossy` only when the connection was held
+back: it did not finish within its timeout, or it stood still for 500 ms or
+more (shorter than the 2 s that makes it `stalled`). A connection that
+reordered heavily and finished in time is `ok`. The shaper hint counts
+out-of-order connections the same way.
+
+Uploads follow the same rule. Their ratio counts retransmitted bytes, which
+is a loss rate, but a 20 MiB upload is short: the burst it loses at the end
+of slow start, or a Wi-Fi link, puts it over 1% while it still finishes at
+full speed. An upload at 184 Mbps over Wi-Fi was measured doing that.
+
+This misses a path that loses packets steadily while every connection still
+finishes in time; a larger `--size` or a shorter target `timeout` makes such
+a path show.
+
 ### A batch that fills the WAN by itself
 
 Eight parallel flows can carry more than the WAN does. TCP then finds its
 rate by losing packets at the bottleneck, so every flow shows a few percent
-out of order. That is the batch's own congestion, not a path fault.
+out of order, and on a slow line none finishes in time. That is the batch's
+own congestion, not a path fault.
 
 Each batch records its *total*: the combined rate of its connections at
 their peak. When the transfers took more than a second, it is the most bytes
@@ -119,9 +144,9 @@ matches gives the verdict. Verdicts that name the whole connection
 | 6 | 12, connection-table limits | At least half the bad connections failed at connect while the rest of the group was healthy | ISP gateway or firewall | Medium |
 | 7 | 2, access line degradation | Every group is bad, the controls included | ISP gateway, fiber or access network | High with optics below threshold, else medium |
 | 8 | 6, edge or origin slowness | At least half the bad connections were stalled or crawling downloads with an out-of-order ratio of 0.5% or less | CDN | Medium when other edges of the content network were clean, else low |
-| 9 | 7, server stall | At least half the bad connections were established and never received a first byte | Server | Medium |
+| 9 | 7, server stall | At least half the bad connections were established and never received a first byte | Server | Medium; low when the re-tests did not show it again |
 | 10 | 13, LAN capture verdict | A WAN capture shows packets arriving intact at the router and going missing before this computer | This computer or its LAN segment | Medium |
-| 11 | 1, per-connection path fault | Not every group is bad, the bad connections average an out-of-order ratio over 2%, and 56-byte ping loss is at most 1% (or there is no ping data) | ISP network or ISP-to-CDN interconnect | See below |
+| 11 | 1, per-connection path fault | Not every group is bad, the bad connections average an out-of-order ratio over 2% that sets them apart from the healthy connections beside them (below), and 56-byte ping loss is at most 1% (or there is no ping data) | ISP network or ISP-to-CDN interconnect | See below |
 | 12 | 0, unclassified | Nothing above matched | Unknown | Low |
 
 If no group had a bad batch but ping latency rose by a median of more than
@@ -137,15 +162,39 @@ group, the result suggests turning off the shaper on your router and running
 again. Pattern 13 as originally specified (one host bad, a peer clean) needs
 a second host, so it only appears as the capture verdict above.
 
+### Out-of-order packets that set the bad connections apart
+
+Pattern 1 reads a high out-of-order ratio on the bad connections as loss on
+their path. On a fast line the healthy connections show tens of percent too
+(see [above](#loss-that-held-a-connection-back)), so the ratio counts only
+where it sets the bad connections apart: in each bad batch, their mean must
+be more than twice the mean of the healthy connections of the same batch. A
+batch with no healthy connection has nothing to compare with, and its ratio
+stands by itself.
+
+Pattern 1 needs at least as many bad connections in batches that pass this
+test as in batches that do not. Otherwise the result is pattern 0, and the
+evidence gives both figures: a connection that stalled with the same ratio
+as its healthy neighbours has shown no loss of its own, and nothing places
+the fault on the ISP's network.
+
+This has a limit. A slow connection has a small window, so real loss on it
+can give a lower ratio than a fast healthy neighbour shows. Such a fault is
+reported as pattern 0 until a re-test repeats it.
+
 ### Confidence for pattern 1
 
 It starts at medium when a control group was clean, and at low when only
-other content networks were clean or nothing was. Then:
+other content networks were clean or nothing was. It also starts at low when
+the independent test servers are themselves the affected group and other
+groups were clean: a test server can be slow by itself. Then:
 
 - A WAN capture showing the loss already present on arrival sets it to high.
 - A fixed-source-port re-test in which every repeat was bad raises it one
-  level: the fault follows the flow's hash. At least three repeats must have
-  connected.
+  level. When the target also had healthy connections, the fault follows the
+  flow's hash. When every connection to it was bad, the repeats cannot show
+  that; they show the fault without parallel load, so the batch's own
+  congestion is not the cause. At least three repeats must have connected.
 - An alternate-path re-test of at least four connections that was clean
   through the backup WAN raises it one level; one that was also bad lowers it
   one level.
@@ -165,6 +214,23 @@ repeated when:
 `--repeat` is the way to get the first; the follow-ups and a `wan_capture`
 plugin give the others.
 
+### Re-tests that did not show it again
+
+In patterns 1, 6, 7 and 0, the follow-up re-tests on the same path (pinned
+to the edge, other edges, fixed source port) lower the confidence one level
+when they ran at least eight connections and none was bad. The evidence then
+says "the re-tests did not show it again". A fault that picks a minority of
+connections can miss eight of them by chance, so this lowers the confidence
+and does not clear the fault. Re-tests over the other IP family or the
+backup WAN are another path and do not count here.
+
+### A target that refused requests
+
+When an affected target answered a batch or a re-test of the same run with
+HTTP 429 or 403, the evidence says so: it was limiting requests from your
+address, and its trouble may be that limit and not the path. This does not
+change the confidence.
+
 ## Follow-up tests
 
 Run after the batches, against the targets with the most bad connections
@@ -177,11 +243,19 @@ Run after the batches, against the targets with the most bad connections
 | `fixed_port` | Four connections, one after another, from the affected connection's local port to the same edge | A per-connection path fault follows the port; a line fault does not |
 | `family_swap` | A batch over the other IP family | Whether one family is affected |
 | `alt_path` | A batch from the `alt_path` source address, routed out the backup WAN | Clean results clear the host, the LAN and the target |
+| server ping | 56-byte pings to the affected edge IP for 8 s, five a second, with nothing else running | Whether packets to that server are lost with no load at all. The run's other pings go to fixed hosts and say nothing about it |
 
 Fixed-port repeats that cannot connect are not counted: reusing a port to
 the same server can be refused by a NAT or TIME_WAIT table, which says
 nothing about the path. A re-test the target refused with 429 or 403 is shown
 but not counted.
+
+The server ping is evidence in patterns 1, 6, 7 and 0, next to the loss of
+the pings to other hosts. It counts as loss when more than 5% of at least
+ten echoes went unanswered, and says nothing when none was answered: many
+servers do not answer pings. It never changes the confidence, because a
+server may also answer pings selectively. It needs ping access, like the
+other pings.
 
 With root (raw sockets), a TCP traceroute to the affected edge follows. Only
 loss at the last hop is shown, since intermediate routers rate-limit their

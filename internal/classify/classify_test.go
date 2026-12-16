@@ -20,12 +20,20 @@ func TestClassRules(t *testing.T) {
 		// The motivating connection: stalled wins over crawl and lossy.
 		{"motivating", record.Conn{ErrKind: record.ErrTimeout, GoodputMbps: 0.17, LongestStallMs: 12900, OOORatio: new(0.29)}, record.ClassStalled},
 		{"crawl", record.Conn{GoodputMbps: 50, OOORatio: new(0.05)}, record.ClassCrawl},
-		{"lossy at full speed", record.Conn{GoodputMbps: 740, OOORatio: new(0.03)}, record.ClassLossy},
-		{"lossy upload", record.Conn{GoodputMbps: 740, UploadLoss: new(0.02)}, record.ClassLossy},
+		// Out-of-order data counts only on a connection it cost something:
+		// one lost packet puts a whole window out of order, so a fast,
+		// healthy transfer can show tens of percent and finish in a second.
+		{"out of order but finished in time", record.Conn{GoodputMbps: 740, OOORatio: new(0.33), Complete: true}, record.ClassOK},
+		{"lossy: out of order and unfinished", record.Conn{GoodputMbps: 400, OOORatio: new(0.03)}, record.ClassLossy},
+		{"lossy: out of order with a short stall", record.Conn{GoodputMbps: 400, OOORatio: new(0.03), Complete: true, LongestStallMs: 600}, record.ClassLossy},
+		// The same holds for uploads: seen on a healthy line over Wi-Fi as
+		// more than 1% retransmitted by an upload that ran at 184 Mbps.
+		{"upload retransmitted but finished in time", record.Conn{GoodputMbps: 740, UploadLoss: new(0.02), Complete: true}, record.ClassOK},
+		{"lossy upload: retransmitted and unfinished", record.Conn{GoodputMbps: 400, UploadLoss: new(0.02)}, record.ClassLossy},
 		{"slow", record.Conn{GoodputMbps: 300, OOORatio: new(0.001)}, record.ClassSlow},
 		{"ok", record.Conn{GoodputMbps: 700, LongestStallMs: 400, OOORatio: new(0.001)}, record.ClassOK},
 		{"lossy while filling the WAN", record.Conn{GoodputMbps: 740, OOORatio: new(0.03), SelfLoad: new(0.95)}, record.ClassOK},
-		{"upload loss while filling the WAN", record.Conn{GoodputMbps: 740, UploadLoss: new(0.02), SelfLoad: new(0.95)}, record.ClassOK},
+		{"upload loss while filling the WAN", record.Conn{GoodputMbps: 400, UploadLoss: new(0.02), SelfLoad: new(0.95)}, record.ClassOK},
 		{"lossy at half load", record.Conn{GoodputMbps: 740, OOORatio: new(0.03), SelfLoad: new(0.5)}, record.ClassLossy},
 		{"stalled while filling the WAN", record.Conn{GoodputMbps: 0.2, LongestStallMs: 5000, OOORatio: new(0.03), SelfLoad: new(0.95)}, record.ClassStalled},
 	}

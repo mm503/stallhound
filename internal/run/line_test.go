@@ -10,14 +10,14 @@ import (
 )
 
 // reordered is a batch of n download connections that each saw 5% of their
-// packets out of order and nothing else wrong, classified with capacity
+// packets out of order and did not finish in time, classified with capacity
 // unknown, as a batch is when it finishes.
 func reordered(t *testing.T, name string, n int, totalMbps float64) *probe.Batch {
 	t.Helper()
 	th := testClassify(t)
 	b := &probe.Batch{Target: &config.Target{Name: name, Kind: config.KindHTTPParallel}, Family: "ipv4", TotalMbps: totalMbps}
 	for range n {
-		b.Conns = append(b.Conns, &record.Conn{Target: name, Direction: "download", Complete: true,
+		b.Conns = append(b.Conns, &record.Conn{Target: name, Direction: "download",
 			GoodputMbps: totalMbps / float64(n), OOORatio: new(0.05)})
 	}
 	b.Stats = classify.Batch(b.Conns, th)

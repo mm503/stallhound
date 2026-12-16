@@ -19,6 +19,10 @@ import (
 // maxFollowUpTargets bounds how long follow-ups take.
 const maxFollowUpTargets = 2
 
+// serverPingWindow is how long a follow-up pings the affected server. A
+// variable so tests can shorten it.
+var serverPingWindow = 8 * time.Second
+
 // followUpGap is how long after a target's last batch started its first
 // re-test may start: the minimum spacing of repeats. A variable so tests can
 // shorten it.
@@ -129,6 +133,23 @@ func (r *Runner) followUp(ctx context.Context, st *runState, t *config.Target, c
 		if b.Refused != 0 && st.first("refused/"+t.Name) {
 			st.note("%s refused a re-test with HTTP %d; that re-test is not counted, and %s is skipped for the rest of this run",
 				t.Name, b.Refused, t.Name)
+		}
+	}
+	// Ping the server itself, now that nothing else is running: the run's
+	// other pings go to fixed hosts.
+	if r.Privs.ICMP {
+		res, err := r.Env.PingAddr(ctx, edge, serverPingWindow)
+		switch {
+		case ctx.Err() != nil:
+			return
+		case err != nil:
+			st.skipOnce("ping/"+t.Name, "ping "+t.Name, err.Error())
+		case res.Sent > 0:
+			st.mu.Lock()
+			st.rep.ServerPings = append(st.rep.ServerPings, assess.ServerPing{Target: t.Name, Group: t.Group,
+				Addr: edge.String(), Sent: res.Sent, Recv: res.Recv, RTTMs: res.RTTMs})
+			st.mu.Unlock()
+			st.note("ping to %s's server %s: %d of %d lost", t.Name, edge, res.Sent-res.Recv, res.Sent)
 		}
 	}
 	if r.Privs.Raw {
