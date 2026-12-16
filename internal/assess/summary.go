@@ -30,6 +30,7 @@ const (
 )
 
 type batchSum struct {
+	id                    string // the batch's ID
 	target, group, family string
 	direction             string
 	total, bad            int
@@ -39,9 +40,20 @@ type batchSum struct {
 	senderIdle, zeroByte  int
 	mtuStall, uploadLossy int
 	connectFail, rttInfl  int
-	edges                 map[string]*[2]int // edge -> {total, bad}
-	inflation             *float64
-	flush                 bool
+	// setupFail counts batches that could not be prepared; estOK counts
+	// connections that opened and were not bad.
+	setupFail, estOK int
+	// wrongAnswer counts measured connections the server answered with an
+	// error status or with other bytes than were asked for.
+	wrongAnswer int
+	edges       map[string]*[2]int // edge -> {total, bad}
+	inflation   *float64
+	// resets is how many established connections were reset, and openAtReset
+	// how many were still open when the first of them was. flushAll says
+	// every one of those was reset within a second; flush also covers
+	// resets in a run during which the gateway status changed.
+	resets, openAtReset int
+	flushAll, flush     bool
 }
 
 // oooSingled reports whether out-of-order packets set the batch's bad
@@ -65,6 +77,11 @@ func (b *batchSum) isBad() bool { return float64(b.bad) > badShareOpen*float64(b
 // loaded reports a batch during which ping latency rose more than
 // rttInflationMs over the idle baseline: the bottleneck queue was full.
 func (b *batchSum) loaded() bool { return b.inflation != nil && *b.inflation > rttInflationMs }
+
+// unloaded reports a batch during which ping latency was measured and stayed
+// within rttInflationMs of the baseline. A batch with no reading is neither
+// loaded nor unloaded: nothing was measured beside it.
+func (b *batchSum) unloaded() bool { return b.inflation != nil && *b.inflation <= rttInflationMs }
 
 type connectObs struct{ bad bool }
 
@@ -117,30 +134,58 @@ func (s *state) badGroups() []string {
 	return out
 }
 
+// tied returns the test of whether a follow-up finding belongs to a group's
+// fault: it is about a target of the group that had a bad batch, and, when
+// it names the batch it followed up on, that batch was one of the bad ones.
+// Another target of the group is another path or server: what a follow-up
+// showed there neither confirms this fault nor counts against it. A finding
+// that names no target is taken as the group's.
+func (s *state) tied(group string) func(target, source string) bool {
+	targets, ids := map[string]bool{}, map[string]bool{}
+	for i := range s.batches {
+		if b := &s.batches[i]; b.group == group && b.isBad() {
+			targets[b.target], ids[b.id] = true, true
+		}
+	}
+	return func(target, source string) bool {
+		return (target == "" || targets[target]) && (source == "" || ids[source])
+	}
+}
+
 func (s *state) summarize(b Batch) batchSum {
 	conns := b.Conns
 	c0 := conns[0]
-	sum := batchSum{target: c0.Target, group: c0.Group, family: c0.Family, direction: c0.Direction,
+	sum := batchSum{id: c0.Batch, target: c0.Target, group: c0.Group, family: c0.Family, direction: c0.Direction,
 		edges: map[string]*[2]int{}, inflation: b.InflationMs}
-	established, estReset := 0, 0
 	var firstEnd, lastEnd time.Time
+	var ends []time.Time // when each established connection that was not reset ended
 	for _, c := range conns {
 		sum.total++
 		bad := record.IsBad(c.Class)
 		if bad {
 			sum.bad++
 		}
+		if c.Stage == record.StageSetup {
+			// Not a connection: the batch could not be prepared. It is a
+			// failure, and nothing else can be read from it.
+			sum.setupFail++
+			continue
+		}
+		if c.ConnectMs != nil && !bad {
+			sum.estOK++
+		}
 		if c.ConnectMs != nil {
-			established++
+			end := c.TS.Add(time.Duration(c.DurationMs * float64(time.Millisecond)))
 			if c.ErrKind == record.ErrReset {
-				estReset++
-				end := c.TS.Add(time.Duration(c.DurationMs * float64(time.Millisecond)))
+				sum.resets++
 				if firstEnd.IsZero() || end.Before(firstEnd) {
 					firstEnd = end
 				}
 				if end.After(lastEnd) {
 					lastEnd = end
 				}
+			} else {
+				ends = append(ends, end)
 			}
 		}
 		if c.OOORatio != nil {
@@ -162,6 +207,9 @@ func (s *state) summarize(b Batch) batchSum {
 		}
 		if c.ErrKind == record.ErrTTFB {
 			sum.zeroByte++
+		}
+		if c.ErrKind == record.ErrHTTP {
+			sum.wrongAnswer++
 		}
 		if c.ConnectMs != nil && c.Bytes < 4096 && (c.ErrKind == record.ErrTLS || c.ErrKind == record.ErrTTFB ||
 			c.ErrKind == record.ErrTimeout || c.Class == record.ClassStalled) {
@@ -188,13 +236,20 @@ func (s *state) summarize(b Batch) batchSum {
 			}
 		}
 	}
-	// State flush: every open connection reset within one second, or any
-	// reset that coincides with a failover.
-	if established >= 3 && estReset == established && lastEnd.Sub(firstEnd) <= time.Second {
-		sum.flush = true
+	// State flush: every connection still open at the first reset was reset
+	// within one second. Connections that had finished by then were not
+	// there to be reset; one that went on past it was, and was not.
+	if sum.resets > 0 {
+		sum.openAtReset = sum.resets
+		for _, end := range ends {
+			if end.After(firstEnd) {
+				sum.openAtReset++
+			}
+		}
+		sum.flushAll = sum.resets >= 3 && sum.resets == sum.openAtReset && lastEnd.Sub(firstEnd) <= time.Second
 	}
-	if estReset > 0 && s.failover {
-		sum.flush = true
-	}
+	// A reset in a run during which the gateway status changed is read as
+	// the same event, though the two are not timed against each other.
+	sum.flush = sum.flushAll || sum.resets > 0 && s.failover
 	return sum
 }

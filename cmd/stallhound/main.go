@@ -161,6 +161,7 @@ func cmdCheck(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "stallhound:", err)
 		return 2
 	}
+	o.Config = cfgPath
 	plan, err := runpkg.MakePlan(cfg, o)
 	if err != nil {
 		fmt.Fprintln(stderr, "stallhound:", err)

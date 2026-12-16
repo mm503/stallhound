@@ -63,7 +63,28 @@ rules and thresholds.
   keep-alives and HTTP/2 on purpose.
 - **Captures hold probe traffic only.** The kernel filter matches the probe
   port range and `Capturer.ours` then checks the registered port and remote.
-  Do not widen either.
+  Do not widen either. A port is registered together with its remote before
+  the dial (`Register(port, remote)`), a failed dial is dropped at once
+  (`Forget`), and only a connection that opened gets the closing grace
+  period (`Release`). The router's capture is used only over connections
+  matched to this computer's own (`evidence.Place`).
+- **A batch that could not be prepared is not a connection.** Its one record
+  has `Conn.Stage == record.StageSetup` and the kind of error the preparing
+  request met; `Batch.SetupErr` is set. It counts as a failure, never as a
+  failed connect, and a re-test like it is dropped.
+- **A stall needs samples that showed no growth.** `tcpinfo.Derive` measures
+  from the last growing sample to the last flat one; two growing samples in
+  a row are never a stall, so a paused sampler is not one.
+- **A measured download is the range asked for.** `expectedBody` in
+  `probe/flow.go` rejects another size or range and `readBody` reads no
+  more than was asked; `http_long` keeps its duration-based rules.
+- **Follow-up findings belong to their target.** `state.tied` in
+  `internal/assess` admits a re-test, capture or server ping only for a
+  target of the group that had a bad batch (and, by `Retest.Source`, for
+  that batch). Do not look them up by group alone.
+- **Each TCP connection has its own sequence numbers.** `evidence.Conns`
+  splits a capture by handshake and close; the fixed-port re-test reuses one
+  pair of endpoints on purpose.
 - **Respect the rate limits** in `config.RateLimitViolation` (ICMP 5/s,
   batches of at most 16) and `run.Options.Validate` (repeats of one target at
   least 15 s apart). Each `tcp_connect` target connects once per family per

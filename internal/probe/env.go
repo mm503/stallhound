@@ -17,11 +17,15 @@ import (
 	"github.com/mm503/stallhound/internal/tcpinfo"
 )
 
-// FlowTracker learns which local ports belong to probe connections, so the
-// packet capture keeps probe traffic only.
+// FlowTracker learns which local ports belong to probe connections, and
+// where each connects to, so the packet capture keeps probe traffic only.
 type FlowTracker interface {
-	Register(localPort int)
-	Connected(localPort int, remote netip.AddrPort)
+	// Register is called before a connection is dialled from localPort to
+	// remote.
+	Register(localPort int, remote netip.AddrPort)
+	// Forget is called when that dial failed: nothing opened.
+	Forget(localPort int)
+	// Release is called when a connection that opened has closed.
 	Release(localPort int)
 }
 
@@ -167,7 +171,7 @@ func (e *Env) Dial(ctx context.Context, addr netip.AddrPort, o DialOpts) (*Conn,
 			port = e.allocPort()
 		}
 		if e.Flows != nil {
-			e.Flows.Register(port)
+			e.Flows.Register(port, addr)
 		}
 		d := net.Dialer{
 			Timeout:   o.Timeout,
@@ -179,7 +183,7 @@ func (e *Env) Dial(ctx context.Context, addr netip.AddrPort, o DialOpts) (*Conn,
 		nc, err := d.DialContext(ctx, network(o.Family), addr.String())
 		if err != nil {
 			if e.Flows != nil {
-				e.Flows.Release(port)
+				e.Flows.Forget(port) // nothing opened: no grace period
 			}
 			lastErr = err
 			if errors.Is(err, syscall.EADDRINUSE) || errors.Is(err, syscall.EADDRNOTAVAIL) && src == nil {
@@ -188,9 +192,6 @@ func (e *Env) Dial(ctx context.Context, addr netip.AddrPort, o DialOpts) (*Conn,
 			return nil, err
 		}
 		tc := nc.(*net.TCPConn)
-		if e.Flows != nil {
-			e.Flows.Connected(port, addr)
-		}
 		if o.LocalPort != 0 {
 			// Close with a reset so the port is free for the next repeat
 			// instead of sitting in TIME_WAIT.

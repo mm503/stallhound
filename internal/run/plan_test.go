@@ -127,3 +127,55 @@ func TestPlanSizeRewritesBytesParameter(t *testing.T) {
 	}
 	t.Fatal("cloudflare-down not in the plan")
 }
+
+// --long and --ndt7 are asked for by name, so they apply to a run of named
+// targets as they do to a full one.
+func TestPlanNamedTargetsKeepLongAndNDT7(t *testing.T) {
+	o := DefaultOptions()
+	o.Args = []string{"debian-fastly"}
+	o.Long, o.NDT7 = true, true
+	p, err := MakePlan(builtins(t), o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if names(p.Longs) != "leaseweb-long" || names(p.NDT7) != "mlab" {
+		t.Errorf("longs = %q, ndt7 = %q; want leaseweb-long and mlab", names(p.Longs), names(p.NDT7))
+	}
+	if names(p.Uploads) != "" || names(p.Connects) != "" {
+		t.Errorf("a named run gained uploads %q or connects %q", names(p.Uploads), names(p.Connects))
+	}
+	o.Long, o.NDT7 = false, false
+	if p, _ = MakePlan(builtins(t), o); len(p.Longs)+len(p.NDT7) != 0 {
+		t.Errorf("without the flags: longs %q, ndt7 %q", names(p.Longs), names(p.NDT7))
+	}
+}
+
+// The M-Lab test follows the family chosen for the run, not only the
+// config's IPv6 switch.
+func TestPlanNDT7FollowsTheFamilyChoice(t *testing.T) {
+	for _, tc := range []struct{ fams, want string }{{"", "ipv4,ipv6"}, {"ipv4", "ipv4"}, {"ipv6", "ipv6"}} {
+		o := DefaultOptions()
+		o.NDT7 = true
+		if tc.fams != "" {
+			o.Families = []string{tc.fams}
+		}
+		p, err := MakePlan(builtins(t), o)
+		if err != nil || len(p.NDT7) != 1 {
+			t.Fatalf("families %q: %v, %d NDT targets", tc.fams, err, len(p.NDT7))
+		}
+		if got := strings.Join(p.NDT7[0].Families, ","); got != tc.want {
+			t.Errorf("families %q: the M-Lab test runs over %q, want %q", tc.fams, got, tc.want)
+		}
+	}
+	// With IPv6 off in the config, an IPv6-only run has no M-Lab test.
+	cfg, err := config.Parse([]byte("ipv6: false"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	o := DefaultOptions()
+	o.NDT7 = true
+	p, err := MakePlan(cfg, o)
+	if err != nil || len(p.NDT7) != 1 || strings.Join(p.NDT7[0].Families, ",") != "ipv4" {
+		t.Errorf("ipv6 off: %v, NDT targets %+v; want one over IPv4", err, p.NDT7)
+	}
+}

@@ -30,7 +30,7 @@ func TestFollowUpsOnOneEdge(t *testing.T) {
 	srv := rangeServer(t)
 	e := testEnv(t, fmt.Sprintf("  - {name: lo, group: g, kind: http_parallel, url: %q, range: 1MiB, families: [ipv4]}\n", srv.URL))
 	tgt := e.Cfg.Target("lo")
-	bad := &record.Conn{Target: "lo", Group: "g", Family: "ipv4", Remote: srv.Listener.Addr().String(), Local: "127.0.0.1:47555"}
+	bad := &record.Conn{Batch: "b-0007", Target: "lo", Group: "g", Family: "ipv4", Remote: srv.Listener.Addr().String(), Local: "127.0.0.1:47555"}
 
 	rs, bs := e.FollowUps(context.Background(), FollowUpSpec{Target: tgt, Conn: bad})
 
@@ -39,6 +39,9 @@ func TestFollowUpsOnOneEdge(t *testing.T) {
 		kinds = append(kinds, r.Kind)
 		if r.Group != "g" || r.Bad != 0 {
 			t.Errorf("%s: group %q, %d bad; want group g, 0 bad", r.Kind, r.Group, r.Bad)
+		}
+		if r.Target != "lo" || r.Source != "b-0007" {
+			t.Errorf("%s: target %q, source batch %q; want what it followed up on, lo and b-0007", r.Kind, r.Target, r.Source)
 		}
 	}
 	if fmt.Sprint(kinds) != "[edge_pin fixed_port]" {

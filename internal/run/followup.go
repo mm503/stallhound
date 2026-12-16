@@ -3,6 +3,7 @@ package run
 import (
 	"bytes"
 	"context"
+	"io"
 	"net/netip"
 	"os"
 	"sort"
@@ -29,21 +30,25 @@ var serverPingWindow = 8 * time.Second
 var followUpGap = 15 * time.Second
 
 type suspect struct {
-	t    *config.Target
-	conn *record.Conn
-	bad  int
+	t           *config.Target
+	conn        *record.Conn // the connection to re-test
+	bad, resets int
 }
 
-// followUps re-tests the worst connection of the targets with the most bad
-// or reset connections.
-func (r *Runner) followUps(ctx context.Context, st *runState) {
+// suspects lists the targets to follow up on, each with the connection to
+// re-test: its slowest bad one, or its slowest reset one when none was bad.
+// Targets with the most bad connections come first, then those with the
+// most resets. A reset starts a follow-up, but a verdict rests on bad
+// connections, so those are what the re-tests should repeat.
+func suspects(batches []*probe.Batch) []*suspect {
 	by := map[string]*suspect{}
-	for _, b := range st.rep.Batches {
+	for _, b := range batches {
 		if b.Target.Kind != config.KindHTTPParallel || b.Refused != 0 {
 			continue
 		}
 		for _, c := range b.Conns {
-			if c.Retest != "" || !record.IsBad(c.Class) && c.Class != record.ClassReset || c.Remote == "" {
+			bad := record.IsBad(c.Class)
+			if c.Retest != "" || !bad && c.Class != record.ClassReset || c.Remote == "" {
 				continue
 			}
 			s := by[b.Target.Name]
@@ -51,8 +56,12 @@ func (r *Runner) followUps(ctx context.Context, st *runState) {
 				s = &suspect{t: b.Target, conn: c}
 				by[b.Target.Name] = s
 			}
-			s.bad++
-			if c.GoodputMbps < s.conn.GoodputMbps {
+			if bad {
+				s.bad++
+			} else {
+				s.resets++
+			}
+			if was := record.IsBad(s.conn.Class); bad && !was || bad == was && c.GoodputMbps < s.conn.GoodputMbps {
 				s.conn = c
 			}
 		}
@@ -62,11 +71,22 @@ func (r *Runner) followUps(ctx context.Context, st *runState) {
 		list = append(list, s)
 	}
 	sort.Slice(list, func(i, j int) bool {
-		if list[i].bad != list[j].bad {
-			return list[i].bad > list[j].bad
+		a, b := list[i], list[j]
+		switch {
+		case a.bad != b.bad:
+			return a.bad > b.bad
+		case a.resets != b.resets:
+			return a.resets > b.resets
 		}
-		return list[i].t.Name < list[j].t.Name
+		return a.t.Name < b.t.Name
 	})
+	return list
+}
+
+// followUps re-tests the worst connection of the targets with the most bad
+// or reset connections.
+func (r *Runner) followUps(ctx context.Context, st *runState) {
+	list := suspects(st.rep.Batches)
 	if len(list) == 0 {
 		return
 	}
@@ -98,6 +118,7 @@ func (r *Runner) followUp(ctx context.Context, st *runState, t *config.Target, c
 		wg      sync.WaitGroup
 		wanErr  error
 		wanPath string
+		wanEnd  time.Time // when the router's capture stopped; read after wg.Wait
 	)
 	// On every return, wait for the WAN capture before removing its file.
 	defer func() {
@@ -110,7 +131,10 @@ func (r *Runner) followUp(ctx context.Context, st *runState, t *config.Target, c
 		if f, err := os.CreateTemp("", "stallhound-wan-*.pcap"); err == nil {
 			wanPath = f.Name()
 			f.Close()
-			wg.Go(func() { wanErr = evidence.WANCapture(ctx, wan, edge, wanPath) })
+			wg.Go(func() {
+				wanErr = evidence.WANCapture(ctx, wan, edge, wanPath)
+				wanEnd = time.Now()
+			})
 			sleepCtx(ctx, 2*time.Second) // let tcpdump start on the firewall
 		}
 	}
@@ -120,12 +144,13 @@ func (r *Runner) followUp(ctx context.Context, st *runState, t *config.Target, c
 		return // cut short by Ctrl-C: says nothing about the path
 	}
 	// FollowUps returns one re-test per batch, in step. A re-test the target
-	// refused with 429 or 403 says nothing about the path: its batch is
-	// shown, but the re-test does not count.
+	// refused with 429 or 403, or one that could not be prepared, says
+	// nothing about the path: its batch is shown, but the re-test does not
+	// count.
 	for i, b := range batches {
 		st.mu.Lock()
 		st.rep.Batches = append(st.rep.Batches, b)
-		if b.Refused == 0 && i < len(retests) {
+		if b.Refused == 0 && b.SetupErr == "" && i < len(retests) {
 			st.rep.Retests = append(st.rep.Retests, retests[i])
 		}
 		st.mu.Unlock()
@@ -134,6 +159,11 @@ func (r *Runner) followUp(ctx context.Context, st *runState, t *config.Target, c
 			st.note("%s refused a re-test with HTTP %d; that re-test is not counted, and %s is skipped for the rest of this run",
 				t.Name, b.Refused, t.Name)
 		}
+	}
+	if _, refused := r.Env.Budget.Refused(t.Name); refused {
+		// It turned a re-test away: it gets no ping or traceroute either,
+		// and a capture of refused requests shows nothing about the path.
+		return
 	}
 	// Ping the server itself, now that nothing else is running: the run's
 	// other pings go to fixed hosts.
@@ -171,13 +201,13 @@ func (r *Runner) followUp(ctx context.Context, st *runState, t *config.Target, c
 	}
 
 	capt := record.Capture{Target: t.Name, Edge: edge.String(), Trigger: "follow-up"}
-	var local evidence.GapStats
+	var local []byte // this computer's capture, as a pcap
 	if r.Cap != nil {
 		r.captureFailed(st)
 		var buf bytes.Buffer
 		if _, err := r.Cap.DumpAll(&buf); err == nil {
-			if g, err := evidence.Gaps(bytes.NewReader(buf.Bytes()), edge, since); err == nil && g.Segments > 0 {
-				local = g
+			local = buf.Bytes()
+			if g, err := evidence.Gaps(bytes.NewReader(local), edge, since); err == nil && g.Segments > 0 {
 				capt.LocalGapRatio = new(g.Ratio())
 			}
 		}
@@ -185,13 +215,31 @@ func (r *Runner) followUp(ctx context.Context, st *runState, t *config.Target, c
 	if wanPath != "" {
 		if wanErr != nil {
 			capt.LossAt = record.LossUnknown
-			st.note("WAN capture: %v", wanErr)
+			st.note("router capture: %v", wanErr)
 		} else if f, err := os.Open(wanPath); err == nil {
-			g, err := evidence.Gaps(f, edge, time.Time{})
+			// The router's capture holds every device's traffic with this
+			// server, and it ran for its own fixed time. The comparison is
+			// over the test's own connections in that time, or not at all.
+			var lr io.Reader
+			if local != nil {
+				lr = bytes.NewReader(local)
+			}
+			p, err := evidence.Place(lr, f, edge, since, wanEnd)
 			f.Close()
-			if err == nil {
-				capt.WANGapRatio, capt.WANSegments = new(g.Ratio()), g.Segments
-				capt.LossAt = evidence.Compare(local, g)
+			switch {
+			case err != nil:
+				capt.LossAt = record.LossUnknown
+				st.note("router capture: %v", err)
+			case p.Local.Streams == 0:
+				capt.LossAt = record.LossUnknown
+				why := "none of this test's connections could be found in it"
+				if local == nil {
+					why = "that takes the packet capture on this computer as well (run with sudo)"
+				}
+				st.note("the router's capture was not used to place the loss: %s", why)
+			default:
+				capt.LocalGapRatio, capt.WANGapRatio, capt.WANSegments = new(p.Local.Ratio()), new(p.WAN.Ratio()), p.WAN.Segments
+				capt.LossAt = p.LossAt
 			}
 		}
 	}

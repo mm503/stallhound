@@ -39,7 +39,7 @@ syntax (`100ms`, `15m`, `2h`) plus `d` for days; a bare number is seconds.
 
 | Key | Default | Meaning |
 | --- | --- | --- |
-| `tcp_info_interval` | `100ms` | How often each connection's kernel TCP statistics are read |
+| `tcp_info_interval` | `100ms` | How often each connection's kernel TCP statistics are read. Must be above zero |
 
 ## `classify`
 
@@ -57,7 +57,7 @@ syntax (`100ms`, `15m`, `2h`) plus `d` for days; a bare number is seconds.
 | --- | --- | --- |
 | `interface` | the default-route interface | Interface to capture on |
 | `port_range` | `47000-47999` | Local source ports reserved for probe connections. At least 64 ports, inside 1024-65535. Keep other software off this range |
-| `snap_len` | `128` | Bytes kept per packet |
+| `snap_len` | `128` | Bytes kept per packet, from 96 to 65535 |
 
 The packet ring is held in memory and sized for one run, so its window and
 size are not settings.
@@ -96,14 +96,14 @@ target came from.
 | `families` | all but `ndt7` | `[ipv4, ipv6]`, or `[ipv4]` with `ipv6: false` | IP families to probe, as separate batches |
 | `url` | `http_parallel`, `http_long`, `upload` | required | `http://` or `https://` |
 | `auth` | `http_parallel`, `http_long` | none | `ghcr_anonymous`: fetch an anonymous pull token for a `https://ghcr.io/v2/<repo>/blobs/<digest>` URL |
-| `flows` | `http_parallel` | `8` | Connections per batch (`-n` overrides it) |
+| `flows` | `http_parallel` | `8` | Connections per batch, from 1 to 16 (`-n` overrides it) |
 | `range` | `http_parallel` | `20MiB` | Bytes requested per connection (`--size` overrides it, and also rewrites a `bytes=` query parameter in the URL, as in cloudflare's `__down?bytes=N`, which ignores Range) |
-| `timeout` | `http_parallel`, `upload`, `tcp_connect` | `15s`, `30s`, `5s` | Per-connection deadline |
-| `duration` | `http_long` | `60s` | How long the connection is held |
-| `rate_mbps` | `http_long` | `200` | Download rate cap |
+| `timeout` | `http_parallel`, `upload`, `tcp_connect` | `15s`, `30s`, `5s` | Per-connection deadline. Must be above zero |
+| `duration` | `http_long` | `60s` | How long the connection is held. Must be above zero |
+| `rate_mbps` | `http_long` | `200` | Download rate cap. Must be above zero |
 | `size` | `upload` | `20MiB` | Bytes posted (`--size` overrides it) |
 | `addr` | `icmp`, `tcp_connect` | required | Host for `icmp`; `host:port` for `tcp_connect` |
-| `rate` | `icmp` | `5` | Echoes per second, shared between the 56-byte and 1472-byte sizes |
+| `rate` | `icmp` | `5` | Echoes per second, shared between the 56-byte and 1472-byte sizes. Above zero, at most 5 |
 | `tls` | `tcp_connect` | on for port 443 | Force or skip the TLS handshake |
 
 ### Kinds
@@ -155,7 +155,7 @@ been checked against real hardware.
 
 | Plugin | Keys | What it adds |
 | --- | --- | --- |
-| `wan_capture` | `ssh` (e.g. `admin@pfsense.lan`), `interface` (the router's WAN interface), `seconds` (default 30) | Runs `tcpdump` on the router over SSH during a follow-up and records where loss first appears |
+| `wan_capture` | `ssh` (e.g. `admin@pfsense.lan`), `interface` (the router's WAN interface), `seconds` (default 30, at least 1) | Runs `tcpdump` on the router over SSH during a follow-up and records where loss first appears. It is used only together with the packet capture on this computer (run with `sudo`), which is what tells the test's own connections from other devices' |
 | `gateway` | `ssh`, `command` (default `pfSsh.php playback gatewaystatus`) | Reads gateway status before and after the run; a change is treated as a failover |
 | `alt_path` | `source_ip` | A second address on this computer that the router routes out the backup WAN; used by the backup-WAN re-test |
 | `optics` | `kind` (default `bgw320_http`; accepted but not used yet), `url`, `rx_pattern`, `tx_pattern`, `low_threshold` (default 0.5) | Reads optical receive power from the ISP gateway's status page once, at the start of the run |

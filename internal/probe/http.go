@@ -2,6 +2,7 @@ package probe
 
 import (
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -10,6 +11,7 @@ import (
 	"net/http"
 	"net/netip"
 	"net/url"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -34,6 +36,9 @@ type Batch struct {
 	// Refused is the HTTP status (429 or 403) with which the target refused
 	// some of the batch, or 0. Such a batch says nothing about the path.
 	Refused int
+	// SetupErr says why the batch could not be prepared, when it could not:
+	// no measured connection opened, and Conns holds one record of that.
+	SetupErr string
 	// TotalMbps is the combined rate of the batch's connections at their
 	// peak (tcpinfo.PeakMbps); 0 when unknown or when they ran one after
 	// another.
@@ -173,32 +178,78 @@ type prepared struct {
 	obs []record.Obs
 }
 
+// setupError is a failure of the requests that prepare a batch, with the
+// error kind it is recorded under.
+type setupError struct {
+	kind string
+	err  error
+}
+
+func (s *setupError) Error() string { return s.err.Error() }
+func (s *setupError) Unwrap() error { return s.err }
+
+// setupKind is the error kind of a failed preparing request. Those requests
+// are not instrumented, so the kind comes from the error alone.
+func setupKind(err error) string {
+	var (
+		se   *StatusError
+		dns  *net.DNSError
+		na   *NoAddressError
+		op   *net.OpError
+		cert *tls.CertificateVerificationError
+		rec  tls.RecordHeaderError
+		al   tls.AlertError
+	)
+	switch {
+	case errors.As(err, &se):
+		return record.ErrHTTP
+	case errors.As(err, &dns), errors.As(err, &na):
+		return record.ErrDNS
+	case errors.As(err, &cert), errors.As(err, &rec), errors.As(err, &al):
+		return record.ErrTLS
+	case errors.As(err, &op) && op.Op == "dial":
+		return record.ErrConnect
+	}
+	return record.ErrSetup
+}
+
 func (e *Env) prepare(ctx context.Context, t *config.Target, family string) (*prepared, error) {
 	final, hdr, err := e.resolveURL(ctx, t, family)
 	if err != nil {
-		return nil, err
+		return nil, &setupError{setupKind(err), err}
 	}
 	u, _ := url.Parse(final)
 	ips, obs, err := e.DNS.Probe(ctx, t.Name, u.Hostname(), family)
-	if err != nil || len(ips) == 0 {
-		return nil, fmt.Errorf("resolving %s (%s): %v", u.Hostname(), family, err)
+	if err == nil && len(ips) == 0 {
+		err = errors.New("the lookup returned no address")
+	}
+	if err != nil {
+		return nil, &setupError{record.ErrDNS, fmt.Errorf("resolving %s (%s): %w", u.Hostname(), family, err)}
 	}
 	return &prepared{final, hdr, ips, obs}, nil
 }
 
-// failedBatch records a batch that could not even be prepared as one failed
-// connection, so an outage of DNS or the token endpoint is still visible.
+// failedBatch records a batch that could not even be prepared, so an outage
+// of DNS or the token endpoint is still visible. Its one record is marked
+// record.StageSetup and carries the kind of error the preparing requests
+// met: no measured connection opened, so it is not a failed connect.
 func (e *Env) failedBatch(t *config.Target, family, probeName, retest string, err error) *Batch {
 	now := time.Now()
+	kind := record.ErrSetup
+	var su *setupError
+	if errors.As(err, &su) {
+		kind = su.kind
+	}
 	c := &record.Conn{TS: now, Probe: probeName, Batch: e.NewBatchID(), Target: t.Name,
-		Group: t.Group, Family: family, Direction: "download", ErrKind: record.ErrConnect, Err: err.Error(),
+		Group: t.Group, Family: family, Direction: "download", Stage: record.StageSetup, ErrKind: kind, Err: err.Error(),
 		Retest: retest}
 	if t.Kind == config.KindUpload {
 		c.Direction = "upload"
 	}
 	b := &Batch{ID: c.Batch, Target: t, Family: family, Start: now, Conns: []*record.Conn{c},
-		Series: map[*record.Conn][]tcpinfo.Sample{}}
-	if se, ok := err.(*StatusError); ok && backOffStatus(se.Code) {
+		Series: map[*record.Conn][]tcpinfo.Sample{}, SetupErr: err.Error()}
+	var se *StatusError
+	if errors.As(err, &se) && backOffStatus(se.Code) {
 		b.Refused = se.Code
 		e.backOff(t, se.Code)
 	}
@@ -352,6 +403,12 @@ func (e *Env) RunParallel(ctx context.Context, t *config.Target, family string, 
 				time.Sleep(time.Second) // let the previous connection's state clear
 			}
 			run(i)
+			if backOffStatus(results[i].Status) || ctx.Err() != nil {
+				// Refused: the target is asking us to stop, and here there
+				// is still a next request to hold back.
+				results = results[:i+1]
+				break
+			}
 		}
 	} else {
 		var wg sync.WaitGroup
@@ -478,12 +535,21 @@ func (e *Env) Validate(ctx context.Context, t *config.Target, family string) err
 		return wrap(err)
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode >= 400 {
+		// A refusal or a server error, not a statement about Range support.
+		return &StatusError{resp.StatusCode, "pre-flight transfer from " + req.URL.Host}
+	}
 	// A server that ignores Range is still usable when the URL itself bounds
 	// the object to about the configured size (speed.cloudflare.com/__down).
 	bounded := resp.StatusCode == http.StatusOK && resp.ContentLength >= 1<<20 &&
 		resp.ContentLength <= int64(t.Range)*3/2 && t.Kind == config.KindHTTPParallel
 	if resp.StatusCode != http.StatusPartialContent && !bounded {
 		return &ErrUnsuitable{fmt.Sprintf("no Range support: HTTP %d for a Range request", resp.StatusCode)}
+	}
+	// One MiB is read here, but each connection of a batch asks for the whole
+	// configured range: the object has to be that long.
+	if total, ok := rangeTotal(resp.Header.Get("Content-Range")); ok && t.Kind == config.KindHTTPParallel && total < int64(t.Range) {
+		return &ErrUnsuitable{fmt.Sprintf("object too small: it has %d bytes, and each connection asks for the first %d", total, int64(t.Range))}
 	}
 	// Read only the first MiB: a bounded object sends all of itself.
 	n, err := io.Copy(io.Discard, io.LimitReader(resp.Body, 1<<20))
@@ -497,6 +563,18 @@ func (e *Env) Validate(ctx context.Context, t *config.Target, family string) err
 		return &ErrUnsuitable{fmt.Sprintf("object too small: got %d bytes of a 1 MiB range", n)}
 	}
 	return nil
+}
+
+// rangeTotal is the object's full length from a Content-Range header
+// ("bytes 0-1048575/52428800"); not ok when the header is absent or the
+// server does not say ("bytes 0-1048575/*").
+func rangeTotal(h string) (int64, bool) {
+	_, total, ok := strings.Cut(h, "/")
+	if !ok {
+		return 0, false
+	}
+	n, err := strconv.ParseInt(strings.TrimSpace(total), 10, 64)
+	return n, err == nil && n >= 0
 }
 
 // dialCheck opens and closes one TCP connection over family.

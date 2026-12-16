@@ -135,8 +135,9 @@ func Assess(r Run, th config.Classify) Result {
 
 // reproduced reports whether a group's fault showed more than once: in two
 // bad batches of one stream (target, direction and family), in a follow-up
-// re-test, or in a capture that placed the loss. One bad batch on each of
-// two targets is not a repeat.
+// re-test of a target that had a bad batch, or in a capture of one that
+// placed the loss. One bad batch on each of two targets is not a repeat,
+// and neither is a re-test of a target that had none.
 func (s *state) reproduced(group string) bool {
 	type stream struct{ target, direction, family string }
 	n := map[stream]int{}
@@ -148,13 +149,14 @@ func (s *state) reproduced(group string) bool {
 			}
 		}
 	}
+	tied := s.tied(group)
 	for _, r := range s.retests {
-		if r.Group == group && r.Bad > 0 {
+		if r.Group == group && r.Bad > 0 && tied(r.Target, r.Source) {
 			return true
 		}
 	}
 	for _, c := range s.captures {
-		if c.Group == group && (c.LossAt == record.LossUpstream || c.LossAt == record.LossLAN) {
+		if c.Group == group && tied(c.Target, "") && (c.LossAt == record.LossUpstream || c.LossAt == record.LossLAN) {
 			return true
 		}
 	}

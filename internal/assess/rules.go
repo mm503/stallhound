@@ -155,20 +155,26 @@ func (s *state) icmpLoss(size int) (float64, bool) {
 	return sum / float64(n), true
 }
 
+// latestCapture is the latest capture that placed the loss for one of the
+// group's affected targets.
 func (s *state) latestCapture(group string) *record.Capture {
+	tied := s.tied(group)
 	for i := len(s.captures) - 1; i >= 0; i-- {
 		c := &s.captures[i]
-		if c.Group == group && c.LossAt != "" && c.LossAt != record.LossUnknown {
+		if c.Group == group && tied(c.Target, "") && c.LossAt != "" && c.LossAt != record.LossUnknown {
 			return &c.Capture
 		}
 	}
 	return nil
 }
 
-func (s *state) latestRetest(group, kind string) *record.Retest {
+// latestRetest is the latest re-test of a kind of one of the group's
+// affected targets; with target set, of that target only.
+func (s *state) latestRetest(group, kind, target string) *record.Retest {
+	tied := s.tied(group)
 	for i := len(s.retests) - 1; i >= 0; i-- {
 		r := &s.retests[i]
-		if r.Group == group && r.Kind == kind {
+		if r.Group == group && r.Kind == kind && tied(r.Target, r.Source) && (target == "" || r.Target == target) {
 			return r
 		}
 	}
@@ -247,6 +253,12 @@ func (s *state) diagnose(group string) Verdict {
 	everyGroupBad := len(gs) >= 2 && len(badGroups) == len(gs)
 	_, myBad, myTotal := s.groupShare(group)
 	mineShare := fmt.Sprintf("%s of %d connections to %s were stalled, crawling, lossy or failed", pct(share(myBad, myTotal)), myTotal, groupLabel(group))
+	if n := sum(mine, func(b *batchSum) int { return b.setupFail }); n > 0 {
+		mineShare += fmt.Sprintf("; %d of them failed while the test was being prepared, before any measured connection opened", n)
+	}
+	if n := sum(mine, func(b *batchSum) int { return b.wrongAnswer }); n > 0 {
+		mineShare += fmt.Sprintf("; %d of them got an answer that was not the data asked for, which is the server's doing and not the path's", n)
+	}
 
 	// Pattern 11: state flush.
 	flushes := 0
@@ -256,18 +268,37 @@ func (s *state) diagnose(group string) Verdict {
 		}
 	}
 	if flushes > 0 && flushes == len(mineBad) {
-		ev := "every open connection was reset within one second"
-		if s.failover {
-			return verdict(11, SegFirewall, High, ev, "a WAN failover or gateway change was recorded at the same time")
+		nReset := sum(mineBad, func(b *batchSum) int { return b.resets })
+		nOpen := sum(mineBad, func(b *batchSum) int { return b.openAtReset })
+		in := ""
+		if flushes > 1 {
+			in = fmt.Sprintf(", over %d batches", flushes)
 		}
-		return verdict(11, SegFirewall, Medium, ev, "no failover or reload was seen in the context data to confirm it")
+		all := fmt.Sprintf("all %d connections still open were reset within one second%s", nReset, in)
+		// The gateway status is read once before and once after the run.
+		const changed = "the router's gateway status changed during this run; it is read before and after the run, so the change is not timed against the resets"
+		switch {
+		case !allOf(mineBad, func(b *batchSum) bool { return b.flushAll }):
+			// Resets, but not of everything open: only the gateway change
+			// ties them to the router.
+			were := "were"
+			if nReset == 1 {
+				were = "was"
+			}
+			return verdict(11, SegFirewall, Medium, fmt.Sprintf("%d of the %d connections open at the time %s reset%s", nReset, nOpen, were, in), changed)
+		case s.failover:
+			return verdict(11, SegFirewall, High, all, changed)
+		}
+		return verdict(11, SegFirewall, Medium, all, "no failover or reload was seen in the context data to confirm it")
 	}
 
-	// Pattern 4: trouble only while the bottleneck queue is full.
+	// Pattern 4: trouble only while the bottleneck queue is full. The
+	// comparison is with batches whose latency was measured and low; one
+	// with no reading shows nothing either way.
 	if allOf(mineBad, (*batchSum).loaded) {
 		lowBad, lowTotal := 0, 0
 		for _, b := range all {
-			if !b.loaded() {
+			if b.unloaded() {
 				lowBad += b.bad
 				lowTotal += b.total
 			}
@@ -294,6 +325,10 @@ func (s *state) diagnose(group string) Verdict {
 		}
 	}
 
+	// Follow-up findings count for this group only when they are about one
+	// of its targets that had a bad batch.
+	tied := s.tied(group)
+
 	// Pattern 8: stall at the first full-size segment, large DF pings fail.
 	small, okS := s.icmpLoss(56)
 	large, okL := s.icmpLoss(1472)
@@ -304,7 +339,7 @@ func (s *state) diagnose(group string) Verdict {
 	serverPings := func() []string {
 		var ev []string
 		for _, p := range s.srvPings {
-			if p.Group != group || p.Sent < serverPingMin {
+			if p.Group != group || !tied(p.Target, "") || p.Sent < serverPingMin {
 				continue
 			}
 			who := fmt.Sprintf("%s's server %s", p.Target, p.Addr)
@@ -346,7 +381,11 @@ func (s *state) diagnose(group string) Verdict {
 	}
 
 	// Pattern 12: new connections fail while established flows stay healthy.
-	if cf := sum(mineBad, func(b *batchSum) int { return b.connectFail }); badConns > 0 && cf*2 >= badConns {
+	// It takes measured connections that failed to open, next to ones that
+	// opened and were healthy: a batch that could not be prepared shows
+	// neither.
+	estOK := sum(mine, func(b *batchSum) int { return b.estOK })
+	if cf := sum(mineBad, func(b *batchSum) int { return b.connectFail }); cf > 0 && cf*2 >= badConns && estOK > 0 {
 		cBad, cTotal := 0, 0
 		for _, c := range s.connects {
 			cTotal++
@@ -355,7 +394,7 @@ func (s *state) diagnose(group string) Verdict {
 			}
 		}
 		if badConns-cf <= int(cleanShare*float64(myTotal)) {
-			ev := []string{fmt.Sprintf("%d of %d bad connections failed at connect; established flows were healthy", cf, badConns)}
+			ev := []string{fmt.Sprintf("%d of %d bad connections failed at connect; the %d that connected were healthy", cf, badConns, estOK)}
 			if cTotal >= 3 {
 				ev = append(ev, fmt.Sprintf("%s of %d connect probes timed out or needed a SYN retransmit", pct(share(cBad, cTotal)), cTotal))
 			}
@@ -414,7 +453,7 @@ func (s *state) diagnose(group string) Verdict {
 		var ev []string
 		bad, total := 0, 0
 		for _, r := range s.retests {
-			if r.Group == group && (r.Kind == record.RetestEdgePin || r.Kind == record.RetestOtherEdges || r.Kind == record.RetestFixedPort) {
+			if r.Group == group && tied(r.Target, r.Source) && (r.Kind == record.RetestEdgePin || r.Kind == record.RetestOtherEdges || r.Kind == record.RetestFixedPort) {
 				bad += r.Bad
 				total += r.Total
 			}
@@ -517,7 +556,7 @@ func (s *state) diagnose(group string) Verdict {
 			ev = append(ev, "no ping data in this run")
 		}
 		ev = append(ev, serverPings()...)
-		if r := s.latestRetest(group, record.RetestFixedPort); r != nil && r.Total >= 3 {
+		if r := s.latestRetest(group, record.RetestFixedPort, ""); r != nil && r.Total >= 3 {
 			// The re-test repeats one connection of one target; what it
 			// shows depends on that target's other connections.
 			tBad, tTotal := myBad, myTotal
@@ -543,7 +582,7 @@ func (s *state) diagnose(group string) Verdict {
 				ev = append(ev, fmt.Sprintf("fixed source port: %d of %d repeats from port %d were bad", r.Bad, r.Total, r.LocalPort))
 			}
 		}
-		if r := s.latestRetest(group, record.RetestAltPath); r != nil && r.Total >= 4 {
+		if r := s.latestRetest(group, record.RetestAltPath, ""); r != nil && r.Total >= 4 {
 			if r.Bad == 0 {
 				conf = raise(conf, 1)
 				ev = append(ev, fmt.Sprintf("alternate path: all %d connections through the backup WAN were clean, which clears the host, the LAN and the target", r.Total))
@@ -552,12 +591,19 @@ func (s *state) diagnose(group string) Verdict {
 				ev = append(ev, fmt.Sprintf("alternate path: %d of %d connections through the backup WAN were also bad", r.Bad, r.Total))
 			}
 		}
-		pin := s.latestRetest(group, record.RetestEdgePin)
-		others := s.latestRetest(group, record.RetestOtherEdges)
+		// One target's affected edge against that same target's other edges.
+		pin := s.latestRetest(group, record.RetestEdgePin, "")
+		var others *record.Retest
+		if pin != nil {
+			others = s.latestRetest(group, record.RetestOtherEdges, pin.Target)
+			if others != nil && others.Target != pin.Target {
+				others = nil
+			}
+		}
 		if pin != nil && others != nil {
 			ev = append(ev, fmt.Sprintf("edge pinning: %d of %d bad on edge %s, %d of %d bad on the CDN's other edges", pin.Bad, pin.Total, pin.Edge, others.Bad, others.Total))
 		}
-		if r := s.latestRetest(group, record.RetestFamilySwap); r != nil {
+		if r := s.latestRetest(group, record.RetestFamilySwap, ""); r != nil {
 			ev = append(ev, fmt.Sprintf("family swap: %d of %d bad over %s", r.Bad, r.Total, r.Family))
 		}
 		if capt != nil && capt.LossAt == record.LossUpstream {

@@ -3,6 +3,7 @@ package probe
 import (
 	"context"
 	"net"
+	"slices"
 	"time"
 
 	ndt7 "github.com/m-lab/ndt7-client-go"
@@ -11,6 +12,21 @@ import (
 	"github.com/mm503/stallhound/internal/config"
 	"github.com/mm503/stallhound/internal/record"
 )
+
+// ndtNetwork is the family an M-Lab test is recorded under and the network
+// its connections dial: one family when the target is limited to it, by the
+// run's own choice or by IPv6 being off, and either otherwise.
+func ndtNetwork(t *config.Target, ipv6 bool) (family, network string) {
+	v4 := slices.Contains(t.Families, "ipv4")
+	v6 := slices.Contains(t.Families, "ipv6") && ipv6
+	switch {
+	case v4 && !v6, !v4 && !v6:
+		return "ipv4", "tcp4"
+	case v6 && !v4:
+		return "ipv6", "tcp6"
+	}
+	return "any", "tcp"
+}
 
 // RunNDT7 runs an M-Lab NDT download and upload test. Its value is the
 // server's own TCP statistics for the download: the sender view a local
@@ -21,14 +37,13 @@ func (e *Env) RunNDT7(ctx context.Context, t *config.Target) ([]*record.Conn, *r
 	now := time.Now()
 	batch := e.NewBatchID()
 	client := ndt7.NewClient("stallhound", e.Version)
-	family := "any"
-	if !e.Cfg.IPv6Enabled() {
+	family, netw := ndtNetwork(t, e.Cfg.IPv6Enabled())
+	if netw != "tcp" {
 		// The test connections themselves; the server lookup may still
-		// use IPv6 where the host has it.
-		family = "ipv4"
+		// use the other family where the host has it.
 		d := &net.Dialer{}
 		client.Dialer.NetDialContext = func(ctx context.Context, _, addr string) (net.Conn, error) {
-			return d.DialContext(ctx, "tcp4", addr)
+			return d.DialContext(ctx, netw, addr)
 		}
 	}
 	nd := &record.NDT{}

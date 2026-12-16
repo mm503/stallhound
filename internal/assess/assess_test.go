@@ -115,11 +115,44 @@ func TestAccessLine(t *testing.T) {
 	}
 }
 
-func TestBufferbloat(t *testing.T) {
-	res := assess.Assess(rounds(3,
+// bloated is a run whose content-network batches were bad while ping latency
+// was 180 ms over the baseline. controlInflation is what the ping beside each
+// control batch measured; nil when none ran or none was answered.
+func bloated(controlInflation *float64) assess.Run {
+	r := rounds(3,
 		round{"ghcr-blob", "fastly", "ipv4", "185.199.109.154", 180, sim.Flows(8, 3, sim.Flow{Mbps: 300, OOO: 0.05, QueueMs: 180, Incomplete: true})},
-		control), th)
-	expect(t, res, 4, assess.SegLocalBottleneck, assess.High)
+		control)
+	for i := range r.Batches {
+		if r.Batches[i].Conns[0].Group == config.ControlGroup {
+			r.Batches[i].InflationMs = controlInflation
+		}
+	}
+	return r
+}
+
+func TestBufferbloat(t *testing.T) {
+	// A measured rise of nothing at all is a reading like any other.
+	for _, low := range []float64{0, 3} {
+		v := expect(t, assess.Assess(bloated(new(low)), th), 4, assess.SegLocalBottleneck, assess.High)
+		if want := "0.0% bad connections in 24 connections while ping latency stayed near the baseline"; !strings.Contains(strings.Join(v.Evidence, "\n"), want) {
+			t.Errorf("want %q in %v", want, v.Evidence)
+		}
+	}
+}
+
+// Pattern 4 compares with batches that ran while latency was measured and
+// low. A batch with no ping reading beside it was not measured: it cannot
+// show that the trouble comes only with a full queue.
+func TestBufferbloatNeedsMeasuredComparison(t *testing.T) {
+	res := assess.Assess(bloated(nil), th)
+	if !res.Fault() {
+		t.Fatal("bad batches gave no verdict")
+	}
+	for _, v := range res.Verdicts {
+		if v.Pattern == 4 {
+			t.Errorf("pattern 4 with no latency reading beside the clean batches: %v", v.Evidence)
+		}
+	}
 }
 
 // Latency under load with otherwise healthy connections is still reported.
@@ -562,5 +595,212 @@ func TestRefusingTargetIsNamedInTheEvidence(t *testing.T) {
 	}
 	if strings.Contains(ev, "debian-fastly answered") {
 		t.Errorf("a refusal by a target with no bad batch does not belong here: %v", v.Evidence)
+	}
+}
+
+// setupFailure is a batch that could not be prepared: the request that finds
+// the server failed, so no measured connection opened.
+func setupFailure(target, group, kind string) assess.Batch {
+	c := &record.Conn{TS: sim.Start, Probe: config.KindHTTPParallel, Batch: "b-setup", Target: target, Group: group,
+		Family: "ipv4", Direction: "download", Stage: record.StageSetup, ErrKind: kind, Err: "resolving example.net: HTTP 503"}
+	classify.Batch([]*record.Conn{c}, th)
+	return assess.Batch{Conns: []*record.Conn{c}}
+}
+
+// A batch that failed while it was being prepared opened no connection, so
+// it shows nothing about new connections failing at the gateway.
+func TestSetupFailureIsNotConnectionLimits(t *testing.T) {
+	for _, kind := range []string{record.ErrHTTP, record.ErrDNS, record.ErrTLS, record.ErrConnect, record.ErrSetup} {
+		r := rounds(1, control)
+		r.Batches = append(r.Batches, setupFailure("ghcr-blob", "fastly", kind))
+		res := assess.Assess(r, th)
+		v := expect(t, res, 0, assess.SegUnknown, assess.Low)
+		if len(res.Verdicts) != 1 {
+			t.Errorf("%s: verdicts = %+v, want only the unclassified one", kind, res.Verdicts)
+		}
+		if ev := strings.Join(v.Evidence, "\n"); !strings.Contains(ev, "1 of them failed while the test was being prepared, before any measured connection opened") {
+			t.Errorf("%s: evidence does not say the failure was in the preparation: %v", kind, v.Evidence)
+		}
+	}
+}
+
+// Pattern 12 needs connections that failed to open next to ones that opened
+// and stayed healthy.
+func TestConnectionLimits(t *testing.T) {
+	refused := sim.Flow{ErrKind: record.ErrConnect}
+	v := expect(t, assess.Assess(rounds(1, round{"ghcr-blob", "fastly", "ipv4", "185.199.109.154", 0, sim.Flows(8, 3, refused)}, control), th),
+		12, assess.SegGatewayOrFirewall, assess.Medium)
+	if want := "3 of 3 bad connections failed at connect; the 5 that connected were healthy"; !strings.Contains(strings.Join(v.Evidence, "\n"), want) {
+		t.Errorf("want %q in %v", want, v.Evidence)
+	}
+	// With no connection open at all, nothing shows that established flows
+	// were healthy.
+	for _, v := range assess.Assess(rounds(1, round{"ghcr-blob", "fastly", "ipv4", "185.199.109.154", 0, sim.Flows(8, 8, refused)}, control), th).Verdicts {
+		if v.Pattern == 12 {
+			t.Errorf("pattern 12 with no established connection: %v", v.Evidence)
+		}
+	}
+}
+
+// twoTargets is a run in which two targets share a group: edge had one
+// stalled connection, other had one reset, which starts follow-ups but is
+// not a bad connection.
+func twoTargets() assess.Run {
+	return rounds(1,
+		round{"edge", "a", "ipv4", "192.0.2.1", 0, sim.Flows(8, 1, sim.Stuck)},
+		control,
+		round{"other", "a", "ipv4", "192.0.2.9", 0, sim.Flows(8, 1, sim.Flow{Mbps: 700, ErrKind: record.ErrReset})})
+}
+
+// What a follow-up showed about one target says nothing about another in
+// the same group: it neither confirms that target's fault nor raises the
+// confidence in it.
+func TestFollowUpOnAnotherTargetDoesNotCorroborate(t *testing.T) {
+	const fixed = "fixed source port"
+	for name, r := range map[string]func(*assess.Run){
+		"fixed-port repeats": func(r *assess.Run) {
+			r.Retests = []record.Retest{{Kind: record.RetestFixedPort, Target: "other", Group: "a", LocalPort: 47024, Total: 4, Bad: 4}}
+		},
+		"edge re-test": func(r *assess.Run) {
+			r.Retests = []record.Retest{{Kind: record.RetestEdgePin, Target: "other", Group: "a", Total: 8, Bad: 3}}
+		},
+		"capture": func(r *assess.Run) {
+			r.Captures = []assess.Capture{{Group: "a", Capture: record.Capture{Target: "other", LossAt: record.LossUpstream, WANGapRatio: new(0.3), WANSegments: 900}}}
+		},
+		"a re-test of the same target that started from a batch that was not bad": func(r *assess.Run) {
+			r.Retests = []record.Retest{{Kind: record.RetestFixedPort, Target: "edge", Source: "b-9999", Group: "a", LocalPort: 47024, Total: 4, Bad: 4}}
+		},
+	} {
+		run := twoTargets()
+		r(&run)
+		v := expect(t, assess.Assess(run, th), 1, assess.SegISPOrInterconnect, assess.Medium)
+		ev := strings.Join(v.Evidence, "\n")
+		if !strings.Contains(ev, "not repeated on the same target") || strings.Contains(ev, fixed) || strings.Contains(ev, "capture") {
+			t.Errorf("%s: evidence uses what another target showed: %v", name, v.Evidence)
+		}
+	}
+	// The same findings about the target that had the bad connection count.
+	run := twoTargets()
+	run.Retests = []record.Retest{{Kind: record.RetestFixedPort, Target: "edge", Source: run.Batches[0].Conns[0].Batch, Group: "a", LocalPort: 47024, Total: 4, Bad: 4}}
+	v := expect(t, assess.Assess(run, th), 1, assess.SegISPOrInterconnect, assess.High)
+	if !strings.Contains(strings.Join(v.Evidence, "\n"), "fixed source port: all 4 repeats from port 47024 were bad") {
+		t.Errorf("the affected target's own re-test is missing: %v", v.Evidence)
+	}
+}
+
+// Clean re-tests of a target that was not bad do not make another target's
+// fault less sure.
+func TestCleanRetestsOfAnotherTargetDoNotLowerConfidence(t *testing.T) {
+	run := twoTargets()
+	run.Retests = []record.Retest{
+		{Kind: record.RetestEdgePin, Target: "other", Group: "a", Total: 8},
+		{Kind: record.RetestOtherEdges, Target: "other", Group: "a", Total: 8},
+	}
+	v := expect(t, assess.Assess(run, th), 1, assess.SegISPOrInterconnect, assess.Medium)
+	if strings.Contains(strings.Join(v.Evidence, "\n"), "did not show it again") {
+		t.Errorf("another target's clean re-tests are held against this one: %v", v.Evidence)
+	}
+}
+
+// The edge comparison sets one target's affected edge against that target's
+// other edges. Results from two targets are not one comparison.
+func TestEdgePinningIsNotPairedAcrossTargets(t *testing.T) {
+	both := rounds(1,
+		round{"edge", "a", "ipv4", "192.0.2.1", 0, sim.Flows(8, 1, sim.Stuck)},
+		round{"second", "a", "ipv4", "192.0.2.5", 0, sim.Flows(8, 1, sim.Stuck)},
+		control)
+	both.Retests = []record.Retest{
+		{Kind: record.RetestEdgePin, Target: "edge", Group: "a", Edge: "192.0.2.1", Total: 8, Bad: 2},
+		{Kind: record.RetestOtherEdges, Target: "second", Group: "a", Total: 8},
+	}
+	v := expect(t, assess.Assess(both, th), 1, assess.SegISPOrInterconnect, assess.Medium)
+	if strings.Contains(strings.Join(v.Evidence, "\n"), "edge pinning") {
+		t.Errorf("edge results of two targets were paired: %v", v.Evidence)
+	}
+	both.Retests[1].Target = "edge"
+	v = expect(t, assess.Assess(both, th), 1, assess.SegISPOrInterconnect, assess.Medium)
+	if want := "edge pinning: 2 of 8 bad on edge 192.0.2.1, 0 of 8 bad on the CDN's other edges"; !strings.Contains(strings.Join(v.Evidence, "\n"), want) {
+		t.Errorf("want %q in %v", want, v.Evidence)
+	}
+}
+
+// resets is one batch of eight connections to one target, of which the
+// first n were reset. durations gives each connection's length in ms; the
+// rest keep the fixture's 300 ms.
+func resets(n int, durations ...float64) assess.Run {
+	r := rounds(1, round{"edge", "a", "ipv4", "192.0.2.1", 0, sim.Flows(8, n, sim.Flow{Mbps: 100, ErrKind: record.ErrReset})}, control)
+	for i, d := range durations {
+		r.Batches[0].Conns[i].DurationMs = d
+	}
+	return r
+}
+
+func has11(res assess.Result) bool {
+	return slices.ContainsFunc(res.Verdicts, func(v assess.Verdict) bool { return v.Pattern == 11 })
+}
+
+// A state flush resets every connection that is open when it happens.
+// Connections that had already finished were not there to be reset, and do
+// not speak against it.
+func TestStateFlushCountsTheConnectionsStillOpen(t *testing.T) {
+	// Five finish at 300 ms; the three still open are reset together at 4 s.
+	v := expect(t, assess.Assess(resets(3, 4000, 4000, 4300), th), 11, assess.SegFirewall, assess.Medium)
+	if want := "all 3 connections still open were reset within one second"; !strings.Contains(strings.Join(v.Evidence, "\n"), want) {
+		t.Errorf("want %q in %v", want, v.Evidence)
+	}
+	// A fourth connection was open then and went on to finish: not a flush.
+	if res := assess.Assess(resets(3, 4000, 4000, 4300, 6000), th); has11(res) {
+		t.Errorf("a connection that survived the resets still gave a state flush: %+v", res.Verdicts)
+	}
+	// Resets spread over seconds are not one event.
+	if res := assess.Assess(resets(3, 1000, 2500, 4000), th); has11(res) {
+		t.Errorf("resets spread over 3 s gave a state flush: %+v", res.Verdicts)
+	}
+	// Two open connections are too few to tell a flush from chance.
+	if res := assess.Assess(resets(2, 4000, 4000), th); has11(res) {
+		t.Errorf("two resets gave a state flush: %+v", res.Verdicts)
+	}
+}
+
+// A reset in a run during which the router's gateway status changed points
+// at the router. The evidence says what was seen: how many of the open
+// connections were reset, and that the status is read before and after the
+// run, not timed against the reset.
+func TestResetBesideAGatewayChange(t *testing.T) {
+	r := resets(1, 300, 4000, 4000, 4000, 4000, 4000, 4000, 4000)
+	r.Failover = true
+	v := expect(t, assess.Assess(r, th), 11, assess.SegFirewall, assess.Medium)
+	ev := strings.Join(v.Evidence, "\n")
+	for _, want := range []string{"1 of the 8 connections open at the time was reset", "read before and after the run"} {
+		if !strings.Contains(ev, want) {
+			t.Errorf("want %q in %v", want, v.Evidence)
+		}
+	}
+	for _, not := range []string{"every open connection", "all 1 ", "at the same time"} {
+		if strings.Contains(ev, not) {
+			t.Errorf("evidence claims %q, which was not observed: %v", not, v.Evidence)
+		}
+	}
+	// A full flush beside a gateway change says both.
+	r = resets(8)
+	r.Failover = true
+	v = expect(t, assess.Assess(r, th), 11, assess.SegFirewall, assess.Medium) // one batch: capped
+	ev = strings.Join(v.Evidence, "\n")
+	if !strings.Contains(ev, "all 8 connections still open were reset within one second") || !strings.Contains(ev, "read before and after the run") {
+		t.Errorf("full flush beside a gateway change: %v", v.Evidence)
+	}
+}
+
+// A connection the server answered with an error status, or with something
+// other than the bytes asked for, is a failure of the server or the file.
+// The evidence says so, since it is counted with the other bad connections.
+func TestWrongAnswerIsNamedInTheEvidence(t *testing.T) {
+	res := assess.Assess(rounds(1, round{"ghcr-blob", "fastly", "ipv4", "185.199.109.154", 0, sim.Flows(8, 2, sim.Flow{ErrKind: record.ErrHTTP})}, control), th)
+	if len(res.Verdicts) != 1 {
+		t.Fatalf("verdicts = %+v, want one", res.Verdicts)
+	}
+	want := "25.0% of 8 connections to fastly were stalled, crawling, lossy or failed; 2 of them got an answer that was not the data asked for, which is the server's doing and not the path's"
+	if ev := strings.Join(res.Verdicts[0].Evidence, "\n"); !strings.Contains(ev, want) {
+		t.Errorf("want %q in %v", want, res.Verdicts[0].Evidence)
 	}
 }

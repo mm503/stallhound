@@ -87,10 +87,8 @@ func testCapturer() *Capturer {
 func TestRingAndDump(t *testing.T) {
 	c := testCapturer()
 	edge := netip.MustParseAddrPort("185.199.109.154:443")
-	c.Register(47042)
-	c.Connected(47042, edge)
-	c.Register(47043)
-	c.Connected(47043, netip.MustParseAddrPort("162.159.140.220:443"))
+	c.Register(47042, edge)
+	c.Register(47043, netip.MustParseAddrPort("162.159.140.220:443"))
 	now := time.Now()
 	in := func(src, dst string, seq uint32, n int) {
 		f := frame(src, dst, 6, seq, n)
@@ -125,7 +123,7 @@ func TestRingAndDump(t *testing.T) {
 func TestRingWindow(t *testing.T) {
 	c := testCapturer()
 	c.cfg.MaxBytes = 3 * chunkSize
-	c.Register(47042)
+	c.Register(47042, netip.MustParseAddrPort("185.199.109.154:443"))
 	f := frame("185.199.109.154:443", "192.168.4.8:47042", 6, 1, 1344)
 	t0 := time.Now()
 	for i := range 40000 { // about 5.7 MiB of records
@@ -161,8 +159,8 @@ func TestCompare(t *testing.T) {
 // DumpAll writes every probe packet held in the ring, from every flow.
 func TestDumpAll(t *testing.T) {
 	c := NewCapturer(config.Capture{PortLo: 47000, PortHi: 47999, SnapLen: 128, Window: config.Duration(time.Minute), MaxBytes: 1 << 20})
-	c.Register(47001)
-	c.Register(47002)
+	c.Register(47001, netip.MustParseAddrPort("151.101.2.132:443"))
+	c.Register(47002, netip.MustParseAddrPort("104.16.1.2:443"))
 	now := time.Now()
 	c.ingest(now, 100, frame("192.168.1.2:47001", "151.101.2.132:443", 6, 1, 0))
 	c.ingest(now, 100, frame("192.168.1.2:47002", "104.16.1.2:443", 6, 1, 0))
@@ -191,5 +189,120 @@ func TestCapturerKeepsReadError(t *testing.T) {
 	c.stopped(nil) // a capture that ends with its context is not an error
 	if c.Err() == nil {
 		t.Error("a later clean stop cleared the error")
+	}
+}
+
+// kept reports how many of the frames the ring keeps.
+func kept(t *testing.T, c *Capturer, frames ...[]byte) int {
+	t.Helper()
+	var before bytes.Buffer
+	n0, err := c.DumpAll(&before)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range frames {
+		c.ingest(time.Now(), len(f), f[:min(len(f), 128)])
+	}
+	var after bytes.Buffer
+	n1, err := c.DumpAll(&after)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return n1 - n0
+}
+
+const (
+	probeLocal = "192.168.4.8:47042"
+	probeEdge  = "185.199.109.154:443"
+	stranger   = "93.184.216.34:443" // another endpoint that happens to use the probe's port
+)
+
+func strangerFrames() [][]byte {
+	return [][]byte{frame(stranger, probeLocal, 6, 1, 100), frame(probeLocal, stranger, 6, 1, 100)}
+}
+
+func probeFrames() [][]byte {
+	return [][]byte{frame(probeLocal, probeEdge, 6, 1, 0), frame(probeEdge, probeLocal, 6, 1, 100)}
+}
+
+// A port is registered with the endpoint it is about to connect to, so even
+// before the connection opens only packets between the two are kept.
+func TestRegisteredPortMatchesItsRemoteBeforeConnecting(t *testing.T) {
+	c := testCapturer()
+	c.Register(47042, netip.MustParseAddrPort(probeEdge))
+	if n := kept(t, c, strangerFrames()...); n != 0 {
+		t.Errorf("%d packets of another endpoint kept while the probe was connecting", n)
+	}
+	if n := kept(t, c, probeFrames()...); n != 2 {
+		t.Errorf("%d of the probe's own 2 handshake packets kept", n)
+	}
+}
+
+// A connection that never opened leaves nothing registered: no grace
+// period, in which the port would match traffic that is not the probe's.
+func TestFailedDialIsForgottenAtOnce(t *testing.T) {
+	c := testCapturer()
+	c.Register(47042, netip.MustParseAddrPort(probeEdge))
+	c.Forget(47042)
+	if n := kept(t, c, append(strangerFrames(), probeFrames()...)...); n != 0 {
+		t.Errorf("%d packets kept on a port whose dial failed", n)
+	}
+}
+
+// After a connection closes, its port stays registered for a moment so the
+// closing packets are kept: still for that connection's remote only, and
+// not after the moment has passed.
+func TestClosedPortLingersForItsRemoteOnly(t *testing.T) {
+	old := lingerAfterClose
+	lingerAfterClose = 50 * time.Millisecond
+	t.Cleanup(func() { lingerAfterClose = old })
+	c := testCapturer()
+	c.Register(47042, netip.MustParseAddrPort(probeEdge))
+	c.Release(47042)
+	if n := kept(t, c, strangerFrames()...); n != 0 {
+		t.Errorf("%d packets of another endpoint kept after the probe's connection closed", n)
+	}
+	if n := kept(t, c, probeFrames()...); n != 2 {
+		t.Errorf("%d of the 2 closing packets kept", n)
+	}
+	time.Sleep(150 * time.Millisecond)
+	if n := kept(t, c, probeFrames()...); n != 0 {
+		t.Errorf("%d packets kept after the grace period", n)
+	}
+	// A port taken again before the old grace period ran out is not dropped
+	// by the old timer.
+	c.Register(47042, netip.MustParseAddrPort(probeEdge))
+	c.Release(47042)
+	c.Register(47042, netip.MustParseAddrPort(probeEdge))
+	time.Sleep(150 * time.Millisecond)
+	if n := kept(t, c, probeFrames()...); n != 2 {
+		t.Errorf("%d of 2 packets kept on a port registered again", n)
+	}
+}
+
+// failAfter accepts n bytes and then fails every write.
+type failAfter struct{ n int }
+
+func (f *failAfter) Write(p []byte) (int, error) {
+	if f.n < len(p) {
+		return 0, errors.New("no space left on device")
+	}
+	f.n -= len(p)
+	return len(p), nil
+}
+
+// A pcap that could not be written in full is an error, and the count is of
+// the packets that were written.
+func TestDumpReportsWriteErrors(t *testing.T) {
+	c := testCapturer()
+	c.Register(47042, netip.MustParseAddrPort(probeEdge))
+	for range 10 {
+		f := frame(probeEdge, probeLocal, 6, 1, 100)
+		c.ingest(time.Now(), len(f), f[:128])
+	}
+	// Room for the file header (24 bytes) and three records of 16 + 128.
+	n, err := c.DumpAll(&failAfter{24 + 3*(16+128)})
+	if err == nil || !strings.Contains(err.Error(), "no space left") || n != 3 {
+		t.Errorf("DumpAll = %d packets, %v; want 3 and the write error", n, err)
 	}
 }

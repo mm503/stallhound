@@ -61,6 +61,12 @@ func Final(w io.Writer, rep *run.Report, color, verbose bool) {
 		if b.Refused == 0 {
 			finished++
 		}
+		if b.SetupErr != "" && b.Refused == 0 {
+			// The batch never started: there are no connections to count.
+			fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\n", b.Target.Name, famName(b.Family), "-", "-", "-",
+				"could not start", b.SetupErr)
+			continue
+		}
 		if b.Refused != 0 {
 			// The target turned some of the batch away; its connections say
 			// nothing about the path, so do not count them as bad.

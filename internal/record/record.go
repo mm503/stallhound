@@ -29,7 +29,14 @@ const (
 	ErrHTTP    = "http"    // unexpected HTTP status
 	ErrReset   = "reset"   // reset or aborted mid-transfer
 	ErrTimeout = "timeout" // transfer still incomplete at the deadline
+	ErrDNS     = "dns"     // the server's name did not resolve
+	ErrSetup   = "setup"   // preparing the batch failed in some other way
 )
+
+// StageSetup marks the record of a batch that failed while it was being
+// prepared (token, redirects, DNS): no measured connection opened, and
+// ErrKind says what went wrong in the preparing requests.
+const StageSetup = "setup"
 
 // IsBad reports whether a class makes a connection bad: one that counts
 // toward a batch's bad share and a verdict. A reset is not bad by this
@@ -58,6 +65,9 @@ type Conn struct {
 	Class     string    `json:"class"`
 	ErrKind   string    `json:"err_kind,omitempty"`
 	Err       string    `json:"err,omitempty"`
+	// Stage is StageSetup when this is not a measured connection but the
+	// record of a batch that could not be prepared; empty otherwise.
+	Stage string `json:"stage,omitempty"`
 
 	ConnectMs *float64 `json:"connect_ms,omitempty"`
 	TLSMs     *float64 `json:"tls_ms,omitempty"`
@@ -182,10 +192,14 @@ const (
 	LossUnknown  = "unknown"
 )
 
-// Retest is the result of one follow-up test.
+// Retest is the result of one follow-up test. Target and Source tie it to
+// what it re-tested: a result says something about that target's fault only.
+// Either may be empty in a result that is not tied to one target or batch.
 type Retest struct {
-	Kind      string   `json:"kind"`
-	Target    string   `json:"target"`
+	Kind   string `json:"kind"`
+	Target string `json:"target"`
+	// Source is the batch of the connection the test followed up on.
+	Source    string   `json:"source_batch,omitempty"`
 	Group     string   `json:"group,omitempty"`
 	Edge      string   `json:"edge,omitempty"`
 	Family    string   `json:"family,omitempty"`

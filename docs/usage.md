@@ -113,7 +113,9 @@ Below the table:
   is shown when out-of-order packets appeared on every target: "If your
   firewall shapes traffic, disable the shaper and run stallhound again."
 - **Next**: commands that would settle it. With more than one verdict they
-  name a target of the one the run is surest of.
+  name a target of the one the run is surest of. A URL you gave is repeated
+  as the URL, quoted for the shell and with any password in it replaced, and
+  a `--config` you gave is repeated too.
 - **Saved**: where `--pcap` wrote the capture, when it did.
 - **Moved**: how much data the run moved, and how long it took.
 
@@ -183,8 +185,8 @@ sudo stallhound --pcap fault.pcap
 ```
 
 The capture holds stallhound's own traffic only: it matches the probe port
-range, and then the registered connection and server. Your other traffic is
-not in it.
+range, and then each connection's own port and server, from before the
+connection opens. Your other traffic is not in it.
 
 ## Taking it to your ISP
 
@@ -221,7 +223,8 @@ network, which the ISP can look into.
 | `Skipped  packet capture: ...` | No access to capture. Run with `sudo`, or on macOS install Wireshark's ChmodBPF. |
 | `Skipped  ping checks: ...` | On Linux, run with `sudo`, give the binary `CAP_NET_RAW`, or allow your group in `net.ipv4.ping_group_range`. |
 | `Skipped  traceroute` | Needs raw sockets: run with `sudo`. |
-| `Skipped  <target> (IPv4): ...` | The target could not be used, for example it ignores Range requests. The reason is shown. |
+| `Skipped  <target> (IPv4): ...` | The target could not be used, for example it ignores Range requests or its file is shorter than the range each connection asks for. The reason is shown. |
+| `could not start: ...` in a batch line | The request that prepares the batch failed (an error status, a name that did not resolve), so no connection was measured. |
 | A note that a target has no IPv6 route or address | That family is skipped, not reported as a fault. Use `-4`, or `ipv6: false` in the config, to stop trying. |
 | `refused (HTTP 429)` | The server turned away parallel connections. Lower `-n`, or leave the target out. |
 | `unknown target`, or an error naming an agent setting | See [Configuration](configuration.md). |

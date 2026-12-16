@@ -11,7 +11,9 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -357,5 +359,185 @@ func TestSpanMbpsUsesExactTransferTimes(t *testing.T) {
 	}
 	if _, span := spanMbps([]*FlowResult{{Rec: &record.Conn{}}}); span != 0 {
 		t.Errorf("no transfer, span %v; want 0", span)
+	}
+}
+
+// answering serves the one-byte request that prepares a batch, and hands
+// every other request to measured.
+func answering(t *testing.T, measured http.HandlerFunc) *httptest.Server {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Range") == "bytes=0-0" {
+			w.Header().Set("Content-Range", "bytes 0-0/8388608")
+			w.WriteHeader(http.StatusPartialContent)
+			w.Write([]byte{0})
+			return
+		}
+		measured(w, r)
+	}))
+	t.Cleanup(srv.Close)
+	return srv
+}
+
+// A download measures the first Range bytes of the object. A server that
+// sends something else has not been measured: the flow is a failure of the
+// object, told apart from a transfer that broke off, and no more than the
+// bytes asked for are read.
+func TestDownloadMustBeTheRangeAskedFor(t *testing.T) {
+	const want = 2 << 20
+	body := make([]byte, 6<<20)
+	partial := func(w http.ResponseWriter, n int) {
+		w.Header().Set("Content-Range", fmt.Sprintf("bytes 0-%d/8388608", n-1))
+		w.Header().Set("Content-Length", fmt.Sprint(n))
+		w.WriteHeader(http.StatusPartialContent)
+	}
+	for _, tc := range []struct {
+		name     string
+		serve    http.HandlerFunc
+		kind     string // "" for a complete, healthy flow
+		inErr    string
+		maxBytes int64 // most the run may move
+	}{
+		{"the range asked for", func(w http.ResponseWriter, r *http.Request) { partial(w, want); w.Write(body[:want]) }, "", "", 3 << 20},
+		{"a whole object its URL bounds to the size", func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Length", fmt.Sprint(want))
+			w.Write(body[:want])
+		}, "", "", 3 << 20},
+		{"one byte", func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(http.StatusPartialContent)
+			w.Write([]byte("x"))
+		}, record.ErrHTTP, "1 of the 2097152 bytes asked for", 1 << 20},
+		{"a whole 6 MiB object", func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Length", fmt.Sprint(len(body)))
+			w.Write(body)
+		}, record.ErrHTTP, "the whole object (6291456 bytes)", 1 << 20},
+		{"a whole object of unknown length", func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(http.StatusOK)
+			w.Write(body)
+		}, record.ErrHTTP, "the whole object", 1 << 20},
+		{"another range", func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Range", "bytes 100-2097251/8388608")
+			w.Header().Set("Content-Length", fmt.Sprint(want))
+			w.WriteHeader(http.StatusPartialContent)
+			w.Write(body[:want])
+		}, record.ErrHTTP, "bytes 100-2097251/8388608", 1 << 20},
+		{"more than asked for, length unknown", func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(http.StatusPartialContent)
+			w.Write(body)
+		}, record.ErrHTTP, "more than the 2097152 bytes asked for", 3 << 20},
+		{"the range, broken off", func(w http.ResponseWriter, r *http.Request) {
+			partial(w, want)
+			w.Write(body[:300_000])
+		}, record.ErrReset, "", 1 << 20},
+	} {
+		srv := answering(t, tc.serve)
+		e := testEnv(t, "  - {name: local, kind: http_parallel, url: \""+srv.URL+"\", flows: 1, range: 2MiB, timeout: 5s, families: [ipv4]}\n")
+		b := e.RunParallel(context.Background(), e.Cfg.Target("local"), "ipv4", BatchOpts{})
+		c := b.Conns[0]
+		if tc.kind == "" {
+			if !c.Complete || c.ErrKind != "" || c.Class != record.ClassOK || c.Bytes != want {
+				t.Errorf("%s: complete %v, kind %q, class %s, %d bytes; want a healthy flow of %d bytes", tc.name, c.Complete, c.ErrKind, c.Class, c.Bytes, want)
+			}
+		} else if c.Complete || c.ErrKind != tc.kind || c.Class == record.ClassOK || !strings.Contains(c.Err, tc.inErr) {
+			t.Errorf("%s: complete %v, kind %q, class %s, err %q; want kind %q with %q", tc.name, c.Complete, c.ErrKind, c.Class, c.Err, tc.kind, tc.inErr)
+		}
+		if used := e.Budget.Used(); used > tc.maxBytes {
+			t.Errorf("%s: the run moved %d bytes; want at most %d", tc.name, used, tc.maxBytes)
+		}
+	}
+}
+
+// Pre-flight reads one MiB. That shows the object serves ranges, not that
+// it is as long as the range the batches will ask for.
+func TestValidateChecksTheWholeRange(t *testing.T) {
+	obj := make([]byte, 1536<<10) // 1.5 MiB
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.ServeContent(w, r, "obj", time.Time{}, bytes.NewReader(obj))
+	}))
+	defer srv.Close()
+	e := testEnv(t, "  - {name: short, kind: http_parallel, url: \""+srv.URL+"\", range: 2MiB, families: [ipv4]}\n"+
+		"  - {name: fits, kind: http_parallel, url: \""+srv.URL+"\", range: 1536KiB, families: [ipv4]}\n")
+	var un *ErrUnsuitable
+	err := e.Validate(context.Background(), e.Cfg.Target("short"), "ipv4")
+	if !errors.As(err, &un) || !strings.Contains(err.Error(), "1572864 bytes") {
+		t.Errorf("object shorter than the range: err = %v; want unsuitable, naming its size", err)
+	}
+	if err := e.Validate(context.Background(), e.Cfg.Target("fits"), "ipv4"); err != nil {
+		t.Errorf("object as long as the range: %v", err)
+	}
+}
+
+// A refusal of the pre-flight transfer is a refusal, not a missing feature.
+func TestValidateReportsARefusal(t *testing.T) {
+	for _, code := range []int{http.StatusTooManyRequests, http.StatusForbidden, http.StatusServiceUnavailable} {
+		srv := answering(t, func(w http.ResponseWriter, r *http.Request) { http.Error(w, "no", code) })
+		e := testEnv(t, "  - {name: local, kind: http_parallel, url: \""+srv.URL+"\", range: 2MiB, families: [ipv4]}\n")
+		var se *StatusError
+		if err := e.Validate(context.Background(), e.Cfg.Target("local"), "ipv4"); !errors.As(err, &se) || se.Code != code {
+			t.Errorf("HTTP %d for the pre-flight transfer: err = %v; want that status", code, err)
+		}
+	}
+}
+
+// tracker records what the dialer tells the packet capture.
+type tracker struct {
+	mu    sync.Mutex
+	calls []string
+}
+
+func (t *tracker) add(s string) { t.mu.Lock(); t.calls = append(t.calls, s); t.mu.Unlock() }
+func (t *tracker) Register(port int, remote netip.AddrPort) {
+	t.add(fmt.Sprintf("register %d %s", port, remote))
+}
+func (t *tracker) Forget(port int)  { t.add(fmt.Sprintf("forget %d", port)) }
+func (t *tracker) Release(port int) { t.add(fmt.Sprintf("release %d", port)) }
+
+// The dialer knows where a connection is going before it opens, and tells
+// the capture so with the port. A dial that fails is forgotten at once; only
+// a connection that opened gets the grace period after it closes.
+func TestDialRegistersThePortWithItsRemote(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
+	defer srv.Close()
+	live := netip.MustParseAddrPort(srv.Listener.Addr().String())
+	ln, _ := net.Listen("tcp", "127.0.0.1:0")
+	dead := netip.MustParseAddrPort(ln.Addr().String())
+	ln.Close()
+
+	e := testEnv(t, "  - {name: x, kind: tcp_connect, addr: \"127.0.0.1:1\", families: [ipv4]}\n")
+	tr := &tracker{}
+	e.Flows = tr
+	if _, err := e.Dial(context.Background(), dead, DialOpts{Family: "ipv4", LocalPort: 47611, Timeout: time.Second}); err == nil {
+		t.Fatal("dial to a closed port succeeded")
+	}
+	if got, want := strings.Join(tr.calls, "; "), fmt.Sprintf("register 47611 %s; forget 47611", dead); got != want {
+		t.Errorf("failed dial: %s; want %s", got, want)
+	}
+	tr.calls = nil
+	c, err := e.Dial(context.Background(), live, DialOpts{Family: "ipv4", LocalPort: 47612, Timeout: time.Second})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.Close()
+	if got, want := strings.Join(tr.calls, "; "), fmt.Sprintf("register 47612 %s; release 47612", live); got != want {
+		t.Errorf("connection: %s; want %s", got, want)
+	}
+}
+
+// The M-Lab test connects over the family the run was limited to.
+func TestNDTNetwork(t *testing.T) {
+	for _, tc := range []struct {
+		fams         []string
+		ipv6         bool
+		family, netw string
+	}{
+		{[]string{"ipv4", "ipv6"}, true, "any", "tcp"},
+		{[]string{"ipv4"}, true, "ipv4", "tcp4"},
+		{[]string{"ipv6"}, true, "ipv6", "tcp6"},
+		{[]string{"ipv4", "ipv6"}, false, "ipv4", "tcp4"},
+	} {
+		family, netw := ndtNetwork(&config.Target{Families: tc.fams}, tc.ipv6)
+		if family != tc.family || netw != tc.netw {
+			t.Errorf("families %v, ipv6 %v: %s over %s; want %s over %s", tc.fams, tc.ipv6, family, netw, tc.family, tc.netw)
+		}
 	}
 }

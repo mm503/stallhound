@@ -18,8 +18,9 @@ type Plan struct {
 
 // MakePlan picks the targets. With no arguments: every configured target,
 // with --long and --ndt7 adding those kinds. With arguments: the named
-// targets and URLs, one control download unless Controls is false, and the
-// ping targets, which give the latency baseline.
+// targets and URLs, one control download unless Controls is false, the
+// ping targets, which give the latency baseline, and again what --long and
+// --ndt7 ask for.
 func MakePlan(cfg *config.Config, o Options) (Plan, error) {
 	var p Plan
 	picked := map[string]bool{}
@@ -31,6 +32,11 @@ func MakePlan(cfg *config.Config, o Options) (Plan, error) {
 		c := *t
 		c.Families = slices.Clone(t.Families)
 		applyOverrides(&c, o)
+		if c.Kind == config.KindNDT7 && !cfg.IPv6Enabled() {
+			// The config keeps both families on this kind; the switch
+			// applies to it here, with the run's own family choice.
+			c.Families = slices.DeleteFunc(c.Families, func(f string) bool { return f == "ipv6" })
+		}
 		if len(c.Families) == 0 {
 			return
 		}
@@ -94,7 +100,12 @@ func MakePlan(cfg *config.Config, o Options) (Plan, error) {
 		}
 	}
 	for i := range cfg.Targets {
-		if t := &cfg.Targets[i]; t.Kind == config.KindICMP {
+		t := &cfg.Targets[i]
+		switch {
+		case t.Kind == config.KindICMP,
+			// Asked for by flag, so they run beside named targets too.
+			t.Kind == config.KindHTTPLong && o.Long,
+			t.Kind == config.KindNDT7 && o.NDT7:
 			pick(t)
 		}
 	}

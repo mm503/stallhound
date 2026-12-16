@@ -12,7 +12,7 @@ Each probe connection is sampled from dial to close. From the series:
 | Metric | Definition |
 | --- | --- |
 | Goodput | Body bytes over the time from first byte to end; also the median 100 ms interval and the minimum over any 1 s window |
-| Stall | A span of at least 500 ms in which the received-byte counter did not grow. The longest one is recorded |
+| Stall | A span of at least 500 ms over which the received-byte counter was seen standing still: from the last sample that showed growth to the last one that showed none. Two samples that both show growth are never a stall, however far apart a paused sampler put them. The longest one is recorded |
 | Out-of-order ratio | `rcv_ooopack / data_segs_in` at close (Linux); out-of-order bytes over received bytes (macOS) |
 | Window stuck | `rcv_space` unchanged for 2 s or more while data still arrived |
 | Queueing delay | 95th percentile of `rtt - min_rtt` |
@@ -118,6 +118,19 @@ Follow-up re-tests are not counted as batches, and neither are
 `tcp_connect` checks; batches a target refused with HTTP 429 or 403 never
 reach the assessment.
 
+A batch that could not be prepared (the request that finds the server got an
+error status, the name did not resolve, the token request failed) opened no
+measured connection. It is shown as "could not start" and counts as one
+failure of its group, and the evidence says the failure came before any
+measured connection opened. It is never a failed connect. A re-test that
+could not be prepared is shown and not counted.
+
+A measured download has to be the bytes that were asked for. A response of
+another size or range, or a server that ignores the range and sends a whole
+object the URL does not bound to about that size, is a `failed` connection
+(an object problem, told apart from a transfer that broke off), and no more
+than the bytes asked for are read.
+
 - A batch is **bad** when more than 10% of its connections are bad
   (`stalled`, `crawl`, `lossy` or `failed`), or it is a state flush.
 - A group is **bad** when it has a bad batch and more than 10% of its
@@ -125,7 +138,9 @@ reach the assessment.
 - A batch is **loaded** when ping latency during it was more than 50 ms
   above the idle baseline: the queue at your bottleneck was full. Loaded
   batches are left out of the comparisons between groups, unless every
-  batch was loaded, in which case all batches are compared.
+  batch was loaded, in which case all batches are compared. A batch is
+  **unloaded** when that latency was measured and stayed within 50 ms. A
+  batch with no ping reading beside it is neither.
 - Ping loss uses the idle pings when there are any: loss on pings sent under
   load is the full queue, not the path.
 
@@ -136,12 +151,12 @@ matches gives the verdict. Verdicts that name the whole connection
 
 | Order | Pattern | Fires when | Segment | Confidence |
 | --- | --- | --- | --- | --- |
-| 1 | 11, state flush | Every bad batch of the group is a flush: at least three established connections reset within 1 s of each other, or any reset while the gateway plugin saw a status change | Firewall | High with a gateway change, else medium |
-| 2 | 4, bufferbloat | Every bad batch of the group was loaded, and the unloaded batches were clean. Needs some unloaded batches to compare against | Local bottleneck | High |
+| 1 | 11, state flush | Every bad batch of the group is a flush: at least three connections were still open at the first reset and all of them were reset within 1 s (connections that had already finished do not count against it); or any reset in a run during which the gateway plugin saw a status change | Firewall | High for a full flush with a gateway change, else medium |
+| 2 | 4, bufferbloat | Every bad batch of the group was loaded, and the unloaded batches were clean. Needs some batches whose latency was measured and low to compare against | Local bottleneck | High |
 | 3 | 9, IPv6-only fault | Every bad batch was IPv6 and the IPv4 batches were clean | Local IPv6 setup or ISP IPv6 | High |
 | 4 | 8, path MTU black hole | Connections stalled before a full-size segment, and 1472-byte DF pings lost at least 90% while 56-byte pings lost at most 10% | Path, often a firewall dropping ICMP | High |
 | 5 | 10, upload fault | Every bad batch was an upload with loss over 1%, and downloads were clean | ISP upstream or access line | Medium |
-| 6 | 12, connection-table limits | At least half the bad connections failed at connect while the rest of the group was healthy | ISP gateway or firewall | Medium |
+| 6 | 12, connection-table limits | At least half the bad connections were measured connections that failed at connect, and at least one connection of the group opened and was healthy | ISP gateway or firewall | Medium |
 | 7 | 2, access line degradation | Every group is bad, the controls included | ISP gateway, fiber or access network | High with optics below threshold, else medium |
 | 8 | 6, edge or origin slowness | At least half the bad connections were stalled or crawling downloads with an out-of-order ratio of 0.5% or less | CDN | Medium when other edges of the content network were clean, else low |
 | 9 | 7, server stall | At least half the bad connections were established and never received a first byte | Server | Medium; low when the re-tests did not show it again |
@@ -208,8 +223,16 @@ repeated when:
 
 - two bad batches belong to the **same stream** (target, direction and
   family). One bad batch on each of two targets is not a repeat; or
-- a follow-up re-test of the group had bad connections; or
-- a capture placed the loss, upstream of the router or on the LAN side.
+- a follow-up re-test of one of its targets that had a bad batch had bad
+  connections; or
+- a capture for such a target placed the loss, upstream of the router or on
+  the LAN side.
+
+Follow-up findings count only for the target they re-tested. A re-test, a
+capture or a server ping of another target in the same group (one that only
+had a reset, say) neither confirms the fault nor changes the confidence, and
+the edge comparison sets one target's affected edge against that same
+target's other edges.
 
 `--repeat` is the way to get the first; the follow-ups and a `wan_capture`
 plugin give the others.
@@ -234,7 +257,10 @@ change the confidence.
 ## Follow-up tests
 
 Run after the batches, against the targets with the most bad connections
-(at most two), starting at least 15 s after the target's last batch:
+(at most two; targets with only reset connections come after those),
+starting at least 15 s after the target's last batch. The connection that is
+re-tested is the target's slowest bad one, or its slowest reset one when
+none was bad:
 
 | Test | What it does | What it tells you |
 | --- | --- | --- |
@@ -248,7 +274,8 @@ Run after the batches, against the targets with the most bad connections
 Fixed-port repeats that cannot connect are not counted: reusing a port to
 the same server can be refused by a NAT or TIME_WAIT table, which says
 nothing about the path. A re-test the target refused with 429 or 403 is shown
-but not counted.
+but not counted, and the fixed-port repeats stop at the first refusal. A
+target that refused a re-test gets no server ping or traceroute either.
 
 The server ping is evidence in patterns 1, 6, 7 and 0, next to the loss of
 the pings to other hosts. It counts as loss when more than 5% of at least
@@ -264,17 +291,31 @@ own replies.
 ## Where loss first appears
 
 With the `wan_capture` plugin, the router's WAN-side capture of the affected
-edge is compared with this computer's own capture of the same interval. For
-each, the measure is the share of inbound data that was missing when a later
-segment arrived. It is counted in bytes, because receive offload merges
-segments at the host but not at the router.
+edge is compared with this computer's own capture. For each, the measure is
+the share of inbound data that was missing when a later segment arrived. It
+is counted in bytes, because receive offload merges segments at the host but
+not at the router.
+
+Each TCP connection is measured by itself. The fixed-port re-test reuses one
+pair of endpoints for several connections on purpose; a new handshake starts
+a new connection, and so does data after the server closed, or a jump of
+more than 64 MiB when the capture missed the handshake. The distance between
+two connections' sequence numbers is not missing data.
+
+The router sees every device's traffic with that server, and its capture runs
+for its own fixed time. So only the connections both captures hold are
+compared, cut to the time the router's capture ran. A connection is the same
+one on both sides when the server's address and port and the server's
+initial sequence number agree; address translation changes neither. That
+needs the capture on this computer too. When no connection can be matched,
+the result is `unknown` and a note says the router's capture was not used.
 
 | Result | Condition |
 | --- | --- |
 | `upstream_of_firewall` | The WAN capture has at least 0.5% missing |
 | `between_firewall_and_host` | The host has at least 0.5% missing and the WAN capture under 0.1% |
 | `none` | Both under 0.1% |
-| `unknown` | Fewer than 50 data segments in the WAN capture, or anything in between |
+| `unknown` | No connection found in both captures, fewer than 50 data segments of them in the WAN capture, or anything in between |
 
 `none` is common and honest: a per-connection fault hits a minority of
 flows, and the re-test connections may all be healthy ones.
