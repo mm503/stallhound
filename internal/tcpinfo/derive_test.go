@@ -153,3 +153,45 @@ func TestDeriveUnsetMinRTTStaysAbsent(t *testing.T) {
 			m.MinRTTMs, m.QueueP95Ms, m.MinRTTApprox)
 	}
 }
+
+// timed builds a series from sample times in ms and cumulative byte counts.
+func timed(at []float64, bytes []uint64) []Sample {
+	out := make([]Sample, len(at))
+	for i := range at {
+		out[i].TMs = at[i]
+		out[i].Set(BytesReceived, bytes[i])
+	}
+	return out
+}
+
+// A stall is a time over which the byte counter was seen standing still. Two
+// samples that both show growth say nothing about the time between them,
+// however far apart they are: a coarse interval or a paused sampler is not a
+// stalled connection.
+func TestStallNeedsAnObservedStandstill(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		at      []float64
+		bytes   []uint64
+		stalls  int
+		longest float64
+	}{
+		{"steady growth sampled every 500 ms", []float64{0, 500, 1000, 1500}, []uint64{0, 1e5, 2e5, 3e5}, 0, 0},
+		{"steady growth sampled every 2 s", []float64{0, 2000, 4000, 6000}, []uint64{0, 1e5, 2e5, 3e5}, 0, 0},
+		{"sampler paused for 2.5 s between two growing samples",
+			[]float64{0, 100, 200, 2700, 2800}, []uint64{0, 1e5, 2e5, 3e5, 4e5}, 0, 0},
+		{"sampler paused right after one flat sample",
+			[]float64{0, 100, 200, 300, 2800, 2900}, []uint64{0, 1e5, 2e5, 2e5, 3e5, 4e5}, 0, 0},
+		{"standstill seen on both sides of a sampler pause",
+			[]float64{0, 100, 200, 300, 2800, 2900}, []uint64{0, 1e5, 2e5, 2e5, 2e5, 3e5}, 1, 2600},
+		{"flat tail", []float64{0, 100, 200, 300, 1300, 2300}, []uint64{0, 1e5, 2e5, 2e5, 2e5, 2e5}, 1, 2100},
+		{"standstill at a coarse interval",
+			[]float64{0, 500, 1000, 1500, 2000, 2500}, []uint64{0, 1e5, 1e5, 1e5, 1e5, 2e5}, 1, 1500},
+		{"no first byte for 600 ms", []float64{0, 100, 600, 700}, []uint64{0, 0, 0, 1e5}, 1, 600},
+	} {
+		m := Derive(timed(tc.at, tc.bytes), false)
+		if m.Stalls != tc.stalls || m.LongestStallMs != tc.longest {
+			t.Errorf("%s: %d stalls, longest %.0f ms; want %d, %.0f ms", tc.name, m.Stalls, m.LongestStallMs, tc.stalls, tc.longest)
+		}
+	}
+}

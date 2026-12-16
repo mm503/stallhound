@@ -76,12 +76,19 @@ func Derive(series []Sample, upload bool) Metrics {
 	last := &series[len(series)-1]
 	m.ProgressBytes = progress(last, upload)
 
-	// Stalls and interval goodput.
+	// Stalls and interval goodput. A stall runs from the last sample that
+	// showed growth to the last one that showed none: the time over which
+	// the counter was seen standing still. The sample that shows growth
+	// again does not extend it, since the growth may have come at any time
+	// since the sample before. So two growing samples in a row are never a
+	// stall, however far apart a coarse interval or a paused sampler put
+	// them.
 	var rates []float64
 	lastGrow := series[0].TMs
+	flatUntil := lastGrow
 	prev := progress(&series[0], upload)
-	endStall := func(now float64) {
-		if gap := now - lastGrow; gap >= minStallMs {
+	endStall := func() {
+		if gap := flatUntil - lastGrow; gap >= minStallMs {
 			m.Stalls++
 			if gap > m.LongestStallMs {
 				m.LongestStallMs = gap
@@ -95,12 +102,13 @@ func Derive(series []Sample, upload bool) Metrics {
 			rates = append(rates, float64(p-min(p, prev))*8/dt/1000) // Mbps
 		}
 		if p > prev {
-			endStall(s.TMs)
-			lastGrow = s.TMs
-			prev = p
+			endStall()
+			lastGrow, flatUntil, prev = s.TMs, s.TMs, p
+		} else {
+			flatUntil = s.TMs
 		}
 	}
-	endStall(last.TMs)
+	endStall()
 	if len(rates) > 0 {
 		sorted := append([]float64(nil), rates...)
 		sort.Float64s(sorted)
