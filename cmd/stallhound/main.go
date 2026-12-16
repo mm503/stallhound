@@ -4,6 +4,7 @@
 package main
 
 import (
+	"bufio"
 	"context"
 	"errors"
 	"flag"
@@ -50,10 +51,12 @@ Check flags:
   --pcap FILE      save the captured probe packets (needs sudo or BPF access)
   --config FILE    config file (default ~/.config/stallhound/config.yaml)
   --plain          line output instead of the live view
+  -y, --yes        do not ask before testing over Wi-Fi or without a server
+                   that is refusing requests; go on
   -v               show every connection and the traceroutes
 
 Exit status: 0 no fault found, 1 a fault was found, 2 an error or no batch
-finished, 130 stopped by Ctrl-C with no fault found.
+finished, 130 stopped by Ctrl-C or at a question with no fault found.
 `
 
 func main() { os.Exit(run(os.Args[1:], os.Stdout, os.Stderr)) }
@@ -106,8 +109,8 @@ func cmdCheck(args []string, stdout, stderr io.Writer) int {
 	fs.SetOutput(stderr)
 	fs.Usage = func() { fmt.Fprint(stderr, usage) }
 	var (
-		v4, v6, noUp, noFollow, noControls, plain, verbose bool
-		size, cfgPath                                      string
+		v4, v6, noUp, noFollow, noControls, plain, verbose, yes bool
+		size, cfgPath                                           string
 	)
 	fs.IntVar(&o.Flows, "n", 0, "")
 	fs.BoolVar(&v4, "4", false, "")
@@ -124,6 +127,8 @@ func cmdCheck(args []string, stdout, stderr io.Writer) int {
 	fs.StringVar(&cfgPath, "config", "", "")
 	fs.BoolVar(&plain, "plain", false, "")
 	fs.BoolVar(&verbose, "v", false, "")
+	fs.BoolVar(&yes, "y", false, "")
+	fs.BoolVar(&yes, "yes", false, "")
 	pos, err := parseInterspersed(fs, args)
 	if errors.Is(err, flag.ErrHelp) {
 		return 0
@@ -202,13 +207,24 @@ func cmdCheck(args []string, stdout, stderr io.Writer) int {
 		r.Cap, env.Flows = c, c
 	}
 
+	// put prints a question and waits for the answer read gives.
+	put := func(q string, read func() bool) bool {
+		fmt.Fprint(stdout, q)
+		return read()
+	}
 	if live != nil {
 		env.Watch = live.Watch
 		r.Sink = live
 		live.Start()
 		defer live.Stop()
+		put = live.Ask
 	} else {
 		r.Sink = ui.NewPlain(stdout)
+	}
+	// Questions need somebody at a terminal on both ends. In a script, a
+	// pipe or cron the run goes on as it always did.
+	if !yes && interactive(stdout) && term.IsTerminal(int(os.Stdin.Fd())) {
+		r.Ask = asker(os.Stdin, put)
 	}
 
 	rep := r.Run(ctx, plan)
@@ -220,14 +236,65 @@ func cmdCheck(args []string, stdout, stderr io.Writer) int {
 	return exitCode(rep)
 }
 
+// interactive reports whether w is a terminal somebody can read a question on.
+func interactive(w io.Writer) bool {
+	f, ok := w.(*os.File)
+	return ok && term.IsTerminal(int(f.Fd()))
+}
+
+// asker returns a run's Ask function. It puts each question with put,
+// followed by " [Y/n] ", and reads the answer from in: Enter or yes goes on,
+// no stops, anything else asks again. A closed input or the end of ctx
+// stops.
+func asker(in io.Reader, put func(question string, read func() bool) bool) func(context.Context, string) bool {
+	lines := bufio.NewReader(in)
+	return func(ctx context.Context, question string) bool {
+		for {
+			again := false
+			yes := put(question+" [Y/n] ", func() bool {
+				// The read cannot be cancelled, so it runs apart: after
+				// Ctrl-C the process exits with it still waiting.
+				type reply struct{ yes, again bool }
+				got := make(chan reply, 1)
+				go func() {
+					line, err := lines.ReadString('\n')
+					switch a := strings.ToLower(strings.TrimSpace(line)); {
+					case err != nil && a == "":
+						got <- reply{}
+					case a == "" || a == "y" || a == "yes":
+						got <- reply{yes: true}
+					case a == "n" || a == "no":
+						got <- reply{}
+					default:
+						got <- reply{again: true}
+					}
+				}()
+				select {
+				case r := <-got:
+					again = r.again
+					return r.yes
+				case <-ctx.Done():
+					return false
+				}
+			})
+			if ctx.Err() != nil {
+				return false
+			}
+			if !again {
+				return yes
+			}
+		}
+	}
+}
+
 // exitCode is 1 when a fault was found, even in a run cut short; else 130
-// when Ctrl-C cut the run short; else 2 when no batch finished that could
-// be assessed; else 0.
+// when Ctrl-C or a no at a question stopped the run; else 2 when no batch
+// finished that could be assessed; else 0.
 func exitCode(rep *runpkg.Report) int {
 	switch {
 	case rep.Result.Fault():
 		return 1
-	case rep.Interrupted:
+	case rep.Interrupted, rep.Declined != "":
 		return 130
 	case rep.Assessed == 0:
 		return 2

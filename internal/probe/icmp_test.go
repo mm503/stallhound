@@ -46,3 +46,25 @@ func TestDetectPrivilegesSeesWorkingPing(t *testing.T) {
 		t.Fatalf("DetectPrivileges().ICMP = false (%s), but a loopback ping works", p.ICMPWhy)
 	}
 }
+
+// PingAddr answers for both families on loopback: every echo sent comes
+// back, at five a second.
+func TestPingAddr(t *testing.T) {
+	if p := DetectPrivileges(); !p.ICMP {
+		t.Skipf("ICMP not permitted for this user here: %s", p.ICMPWhy)
+	}
+	e := &Env{}
+	for _, addr := range []string{"127.0.0.1", "::1"} {
+		res, err := e.PingAddr(context.Background(), netip.MustParseAddr(addr), time.Second)
+		if err != nil {
+			if addr == "::1" {
+				t.Logf("IPv6 loopback ping unavailable here: %v", err)
+				continue
+			}
+			t.Fatalf("%s: %v", addr, err)
+		}
+		if res.Sent != 5 || res.Recv != res.Sent || res.RTTMs == nil {
+			t.Errorf("%s: %+v, want 5 echoes sent and all answered", addr, res)
+		}
+	}
+}

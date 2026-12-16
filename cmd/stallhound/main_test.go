@@ -2,7 +2,9 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -152,6 +154,7 @@ func TestExitCode(t *testing.T) {
 		{"interrupted", runpkg.Report{Assessed: 1, Interrupted: true}, 130},
 		{"interrupted before any batch", runpkg.Report{Interrupted: true}, 130},
 		{"nothing assessed", runpkg.Report{}, 2},
+		{"stopped at a question", runpkg.Report{Declined: "you chose not to test over Wi-Fi"}, 130},
 	} {
 		if got := exitCode(&c.rep); got != c.want {
 			t.Errorf("%s: exit %d, want %d", c.name, got, c.want)
@@ -170,5 +173,53 @@ func TestLiveLog(t *testing.T) {
 	if got := out.String(); !strings.Contains(got, "note     ") || !strings.Contains(got, `msg="target refused the probe" target=cdn`) ||
 		strings.Count(got, "\n") != 1 {
 		t.Errorf("live output = %q; want one note line", got)
+	}
+}
+
+// The answer to a question: Enter or yes goes on, no stops, anything else
+// asks again, and a closed input stops.
+func TestAnswer(t *testing.T) {
+	for _, c := range []struct {
+		in    string
+		want  bool
+		asked int
+	}{
+		{"\n", true, 1}, {"y\n", true, 1}, {"Yes\n", true, 1}, {"n\n", false, 1}, {"NO\n", false, 1},
+		{"what\n\n", true, 2}, {"maybe\nn\n", false, 2}, {"", false, 1},
+	} {
+		var out bytes.Buffer
+		ask := asker(strings.NewReader(c.in), func(q string, read func() bool) bool {
+			out.WriteString(q)
+			return read()
+		})
+		if got := ask(context.Background(), "Continue?"); got != c.want {
+			t.Errorf("%q: answer %v, want %v", c.in, got, c.want)
+		}
+		if n := strings.Count(out.String(), "Continue? [Y/n] "); n != c.asked {
+			t.Errorf("%q: asked %d times, want %d\n%q", c.in, n, c.asked, out.String())
+		}
+	}
+}
+
+// Ctrl-C while a question waits ends it with no.
+func TestAnswerInterrupted(t *testing.T) {
+	pr, pw := io.Pipe()
+	defer pw.Close()
+	ctx, cancel := context.WithCancel(context.Background())
+	ask := asker(pr, func(q string, read func() bool) bool { cancel(); return read() })
+	if ask(ctx, "Continue?") {
+		t.Error("an interrupted question answered yes")
+	}
+}
+
+// Output that is not a terminal has nobody to ask: the run goes on as before.
+func TestCheckAsksNothingWithoutATerminal(t *testing.T) {
+	var out, errb bytes.Buffer
+	if interactive(&out) {
+		t.Error("a buffer counts as a terminal")
+	}
+	code := run([]string{"check", "--help"}, &out, &errb)
+	if code != 0 || !strings.Contains(errb.String()+out.String(), "--yes") {
+		t.Errorf("usage does not list --yes (exit %d):\n%s%s", code, out.String(), errb.String())
 	}
 }

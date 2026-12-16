@@ -66,6 +66,14 @@ func share(bad, total int) float64 {
 
 func pct(v float64) string { return fmt.Sprintf("%.1f%%", 100*v) }
 
+// groupLabel names a target group in evidence text.
+func groupLabel(group string) string {
+	if group == config.ControlGroup {
+		return "the independent test servers"
+	}
+	return group
+}
+
 // window returns the batches of the run. Batches taken while the
 // bottleneck queue was full only count when loaded is true.
 func (s *state) window(loaded bool) []*batchSum {
@@ -238,7 +246,7 @@ func (s *state) diagnose(group string) Verdict {
 	sort.Strings(cleanGroups)
 	everyGroupBad := len(gs) >= 2 && len(badGroups) == len(gs)
 	_, myBad, myTotal := s.groupShare(group)
-	mineShare := fmt.Sprintf("%s of %d connections to %s were stalled, crawling, lossy or failed", pct(share(myBad, myTotal)), myTotal, group)
+	mineShare := fmt.Sprintf("%s of %d connections to %s were stalled, crawling, lossy or failed", pct(share(myBad, myTotal)), myTotal, groupLabel(group))
 
 	// Pattern 11: state flush.
 	flushes := 0
@@ -289,6 +297,33 @@ func (s *state) diagnose(group string) Verdict {
 	// Pattern 8: stall at the first full-size segment, large DF pings fail.
 	small, okS := s.icmpLoss(56)
 	large, okL := s.icmpLoss(1472)
+	// serverPings is what pings to the group's affected servers showed, for
+	// the verdicts that ask whether the path or the server is at fault. It
+	// is evidence only: a server may answer pings selectively, so it does
+	// not move the confidence.
+	serverPings := func() []string {
+		var ev []string
+		for _, p := range s.srvPings {
+			if p.Group != group || p.Sent < serverPingMin {
+				continue
+			}
+			who := fmt.Sprintf("%s's server %s", p.Target, p.Addr)
+			lost := share(p.Sent-p.Recv, p.Sent)
+			switch {
+			case p.Recv == 0:
+				ev = append(ev, who+" does not answer pings, so they say nothing about the path to it")
+			case lost > serverPingLoss:
+				line := fmt.Sprintf("pings to %s lost %s of %d", who, pct(lost), p.Sent)
+				if okS {
+					line += fmt.Sprintf(", while pings to other hosts lost %s", pct(small))
+				}
+				ev = append(ev, line)
+			default:
+				ev = append(ev, fmt.Sprintf("pings to %s were clean: %s lost of %d", who, pct(lost), p.Sent))
+			}
+		}
+		return ev
+	}
 	if mtu := sum(mineBad, func(b *batchSum) int { return b.mtuStall }); mtu > 0 && okS && okL && large >= 0.9 && small <= 0.1 {
 		return verdict(8, SegPathMTU, High,
 			fmt.Sprintf("%d connections stalled before receiving a full-size segment", mtu),
@@ -352,13 +387,51 @@ func (s *state) diagnose(group string) Verdict {
 	}
 
 	someClean := len(cleanGroups) > 0
-	meanOOO := 0.0
-	if n := sum(mineBad, func(b *batchSum) int { return b.oooBadN }); n > 0 {
-		var total float64
-		for _, b := range mineBad {
-			total += b.oooBadSum
+	// Out-of-order packets count as a sign of loss on the bad connections
+	// only in batches where they set those connections apart from the
+	// healthy ones beside them.
+	var apart, shared struct {
+		bad, ok   float64
+		badN, okN int
+	}
+	for _, b := range mineBad {
+		o := &shared
+		if b.oooSingled() {
+			o = &apart
 		}
-		meanOOO = total / float64(n)
+		o.bad, o.badN = o.bad+b.oooBadSum, o.badN+b.oooBadN
+		o.ok, o.okN = o.ok+b.oooOKSum, o.okN+b.oooOKN
+	}
+	meanOOO := 0.0
+	if apart.badN > 0 {
+		meanOOO = apart.bad / float64(apart.badN)
+	}
+	// after is what the rest of the run showed about a fault first seen in
+	// one batch: re-tests on the same path that came back clean make it
+	// less sure, and a target that later refused requests was limiting
+	// this address.
+	after := func(conf string) (string, []string) {
+		var ev []string
+		bad, total := 0, 0
+		for _, r := range s.retests {
+			if r.Group == group && (r.Kind == record.RetestEdgePin || r.Kind == record.RetestOtherEdges || r.Kind == record.RetestFixedPort) {
+				bad += r.Bad
+				total += r.Total
+			}
+		}
+		if bad == 0 && total >= cleanRetestMin {
+			conf = raise(conf, -1)
+			ev = append(ev, fmt.Sprintf("the re-tests did not show it again: 0 of %d connections bad", total))
+		}
+		for _, r := range s.refused {
+			for _, b := range mineBad {
+				if b.target == r.Target {
+					ev = append(ev, fmt.Sprintf("%s answered HTTP %d later in this run: it was limiting requests from your address, so its trouble may be that limit and not the path", r.Target, r.Code))
+					break
+				}
+			}
+		}
+		return conf, ev
 	}
 
 	// Pattern 6: the sender went idle; nothing was lost or reordered.
@@ -390,13 +463,16 @@ func (s *state) diagnose(group string) Verdict {
 		} else {
 			ev = append(ev, "only one edge IP was seen, so confinement to an edge is not confirmed")
 		}
-		return verdict(6, SegCDN, conf, ev...)
+		conf, more := after(conf)
+		return verdict(6, SegCDN, conf, append(append(ev, serverPings()...), more...)...)
 	}
 
 	// Pattern 7: established, request sent, zero bytes back.
 	if zb := sum(mineBad, func(b *batchSum) int { return b.zeroByte }); badConns > 0 && zb*2 >= badConns {
-		return verdict(7, SegServer, Medium, mineShare,
-			fmt.Sprintf("%d of %d bad connections were established and then received nothing, with no loss signals", zb, badConns))
+		conf, more := after(Medium)
+		return verdict(7, SegServer, conf, append(append([]string{mineShare,
+			fmt.Sprintf("%d of %d bad connections were established and then received nothing, with no loss signals", zb, badConns)},
+			serverPings()...), more...)...)
 	}
 
 	// A capture that shows clean arrival at the firewall but loss at the
@@ -409,12 +485,25 @@ func (s *state) diagnose(group string) Verdict {
 
 	// Pattern 1: a minority of connections to some CDNs, high out-of-order
 	// ratio, clean controls, clean ICMP.
-	if !everyGroupBad && meanOOO > s.th.OOORatio && (!okS || small <= 0.01) {
-		ev := []string{mineShare, fmt.Sprintf("the bad connections averaged an out-of-order ratio of %s", pct(meanOOO))}
+	if !everyGroupBad && meanOOO > s.th.OOORatio && apart.badN >= shared.badN && (!okS || small <= 0.01) {
+		line := fmt.Sprintf("the bad connections averaged an out-of-order ratio of %s", pct(meanOOO))
+		if apart.okN > 0 {
+			line += fmt.Sprintf(", against %s for the healthy connections beside them", pct(apart.ok/float64(apart.okN)))
+		}
+		ev := []string{mineShare, line}
 		conf := Medium
 		switch {
 		case len(cleanControls) > 0:
 			ev = append(ev, "the control targets on other networks were clean in the same run")
+		case someClean && group == config.ControlGroup:
+			// The controls are the finding; the other groups are what they
+			// compare with. A test server can be slow by itself, so this
+			// starts lower than a clean control does.
+			ev = append(ev, "these other groups were clean in the same run: "+strings.Join(cleanGroups, ", "))
+			conf = Low
+		case someClean && controlsSeen > 0:
+			ev = append(ev, "the independent test servers were not clean either, but these groups were: "+strings.Join(cleanGroups, ", "))
+			conf = Low
 		case someClean:
 			ev = append(ev, "no control targets reported, but these groups were clean: "+strings.Join(cleanGroups, ", "))
 			conf = Low
@@ -427,11 +516,30 @@ func (s *state) diagnose(group string) Verdict {
 		} else {
 			ev = append(ev, "no ping data in this run")
 		}
+		ev = append(ev, serverPings()...)
 		if r := s.latestRetest(group, record.RetestFixedPort); r != nil && r.Total >= 3 {
-			if r.Bad == r.Total {
+			// The re-test repeats one connection of one target; what it
+			// shows depends on that target's other connections.
+			tBad, tTotal := myBad, myTotal
+			if r.Target != "" {
+				tBad, tTotal = 0, 0
+				for _, b := range mine {
+					if b.target == r.Target {
+						tBad += b.bad
+						tTotal += b.total
+					}
+				}
+			}
+			switch {
+			case r.Bad == r.Total && tTotal > 0 && tBad == tTotal:
+				// Nothing was healthy, so the repeats cannot show that the
+				// fault picks flows. They do show it without parallel load.
+				conf = raise(conf, 1)
+				ev = append(ev, fmt.Sprintf("fixed source port: all %d repeats from port %d were bad, one connection at a time, so the batch's own congestion is not the cause", r.Total, r.LocalPort))
+			case r.Bad == r.Total:
 				conf = raise(conf, 1)
 				ev = append(ev, fmt.Sprintf("fixed source port: all %d repeats from port %d were bad, so the fault follows the flow's hash", r.Total, r.LocalPort))
-			} else {
+			default:
 				ev = append(ev, fmt.Sprintf("fixed source port: %d of %d repeats from port %d were bad", r.Bad, r.Total, r.LocalPort))
 			}
 		}
@@ -460,10 +568,18 @@ func (s *state) diagnose(group string) Verdict {
 			}
 			ev = append(ev, line)
 		}
-		return verdict(1, SegISPOrInterconnect, conf, ev...)
+		conf, more := after(conf)
+		return verdict(1, SegISPOrInterconnect, conf, append(ev, more...)...)
 	}
 
-	return verdict(0, SegUnknown, Low, mineShare, "the evidence so far does not match a catalogued pattern")
+	ev := []string{mineShare}
+	if shared.badN > 0 && shared.okN > 0 {
+		ev = append(ev, fmt.Sprintf("the bad connections' out-of-order ratio of %s does not single them out: the healthy connections beside them averaged %s",
+			pct(shared.bad/float64(shared.badN)), pct(shared.ok/float64(shared.okN))))
+	}
+	ev = append(ev, "the evidence so far does not match a catalogued pattern")
+	_, more := after(Low)
+	return verdict(0, SegUnknown, Low, append(append(ev, serverPings()...), more...)...)
 }
 
 // bufferbloat reports latency under load when no group had bad batches.

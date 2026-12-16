@@ -23,6 +23,8 @@ type Flow struct {
 	Upload  bool
 	Loss    float64 // upload loss ratio
 	QueueMs float64
+	// Incomplete says the transfer ran out of time before it finished.
+	Incomplete bool
 }
 
 // OK is a healthy flow.
@@ -40,7 +42,7 @@ func Batch(seq int, at time.Time, target, group, family, edge string, flows ...F
 		c := &record.Conn{TS: at, Probe: config.KindHTTPParallel, Batch: fmt.Sprintf("b-%04d", seq),
 			Target: target, Group: group, Family: family, Direction: "download",
 			Local: fmt.Sprintf("192.168.4.8:%d", 47000+seq%100*8+i), Remote: edge + ":443", ErrKind: f.ErrKind,
-			GoodputMbps: f.Mbps, LongestStallMs: f.StallMs, DurationMs: 300, Complete: f.StallMs == 0,
+			GoodputMbps: f.Mbps, LongestStallMs: f.StallMs, DurationMs: 300, Complete: f.StallMs == 0 && !f.Incomplete,
 			Bytes: 20 << 20}
 		if family == "ipv6" {
 			c.Local = fmt.Sprintf("[2600:1700::8]:%d", 47000+seq%100*8+i)

@@ -43,16 +43,34 @@ type Capture struct {
 	record.Capture
 }
 
+// ServerPing is a series of small pings sent, after the batches and with
+// nothing else running, to the address a bad connection of a group went to.
+// The run's other pings go to fixed hosts and say nothing about that server.
+type ServerPing struct {
+	Target, Group, Addr string
+	Sent, Recv          int
+	RTTMs               *float64
+}
+
+// Refusal is a target that answered a request of this run with HTTP 429 or
+// 403: it was limiting requests from this address.
+type Refusal struct {
+	Target string
+	Code   int
+}
+
 // Run is everything one check measured.
 type Run struct {
-	Batches   []Batch
-	Connects  []*record.Conn // tcp_connect results
-	Pings     []Ping
-	Retests   []record.Retest
-	Captures  []Capture
-	OpticsRx  *float64 // ISP gateway receive power, when the optics plugin ran
-	OpticsLow *float64 // its low-alarm threshold
-	Failover  bool     // the firewall's gateway status changed during the run
+	Batches     []Batch
+	Connects    []*record.Conn // tcp_connect results
+	Pings       []Ping
+	ServerPings []ServerPing
+	Retests     []record.Retest
+	Refused     []Refusal
+	Captures    []Capture
+	OpticsRx    *float64 // ISP gateway receive power, when the optics plugin ran
+	OpticsLow   *float64 // its low-alarm threshold
+	Failover    bool     // the firewall's gateway status changed during the run
 }
 
 // Verdict names a pattern from the failure catalog and where the fault is.

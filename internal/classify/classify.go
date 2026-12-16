@@ -18,16 +18,30 @@ const SaturatedLoad = 0.80
 // false when the capacity, and so the self-load, is unknown.
 func Saturated(c *record.Conn) bool { return c.SelfLoad != nil && *c.SelfLoad > SaturatedLoad }
 
-// HighOOO reports an out-of-order ratio over the threshold that the batch's
-// own congestion does not explain.
+// hurtStallMs is the shortest standstill that shows a connection waited for
+// a retransmission: the shortest gap tcpinfo.Derive counts as a stall.
+const hurtStallMs = 500
+
+// Hurt reports whether a connection shows that something held it back: it
+// did not finish in time, or it stood still for half a second or more.
+func Hurt(c *record.Conn) bool { return !c.Complete || c.LongestStallMs >= hurtStallMs }
+
+// HighOOO reports an out-of-order ratio over the threshold on a connection
+// it hurt, that the batch's own congestion does not explain. The ratio by
+// itself is not a loss rate: one lost packet puts everything in flight
+// behind it out of order, so a fast transfer that ends its slow start with
+// a few losses, as most do, shows tens of percent and still finishes in a
+// second.
 func HighOOO(c *record.Conn, th config.Classify) bool {
-	return c.OOORatio != nil && *c.OOORatio > th.OOORatio && !Saturated(c)
+	return c.OOORatio != nil && *c.OOORatio > th.OOORatio && Hurt(c) && !Saturated(c)
 }
 
-// UploadLossy reports an upload loss ratio over the threshold that the
-// batch's own congestion does not explain.
+// UploadLossy reports an upload loss ratio over the threshold on an upload
+// it hurt, that the batch's own congestion does not explain. A short upload
+// that ends its slow start with a burst of losses, or crosses Wi-Fi,
+// retransmits more than a percent and still finishes at full speed.
 func UploadLossy(c *record.Conn, th config.Classify) bool {
-	return c.UploadLoss != nil && *c.UploadLoss > th.UploadRetransRatio && !Saturated(c)
+	return c.UploadLoss != nil && *c.UploadLoss > th.UploadRetransRatio && Hurt(c) && !Saturated(c)
 }
 
 // Class applies the connection-class rules; the first match wins.

@@ -67,6 +67,7 @@ type Report struct {
 	Pings          map[string]*PingSummary // by batch ID
 	Connects       []*record.Conn
 	Retests        []record.Retest
+	ServerPings    []assess.ServerPing // pings to the servers bad connections went to
 	Captures       []assess.Capture
 	Traces         []Trace
 	Result         assess.Result
@@ -75,6 +76,9 @@ type Report struct {
 	Elapsed        time.Duration
 	PcapPath       string // where --pcap saved the capture, when it did
 	Interrupted    bool   // the run was cut short
+	// Declined is why the run stopped at a question, in words that follow
+	// "Stopped": the person chose not to go on. Nothing was tested.
+	Declined string
 	// Assessed is the number of batches the assessment used: finished,
 	// neither re-tests nor refused.
 	Assessed int

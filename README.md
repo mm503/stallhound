@@ -45,7 +45,7 @@ screen shows a table per target and a verdict:
 Verdict   Per-connection path fault (pattern 1)
 Where     ISP network or ISP-to-CDN interconnect
 How sure  medium
-Affected  fastly
+Affected  fastly: debian-fastly (1 of 8 bad)
 Because   12.5% of 8 connections to fastly were stalled, crawling, lossy or failed
           ...
 Next      stallhound check --repeat 10 debian-fastly
@@ -63,7 +63,9 @@ A default run moves about 2 GB. `--size 5MiB` and `-n 4` make it lighter.
 
 Exit status: 0 when no fault was found, 1 when one was (even if Ctrl-C cut
 the run short), 2 on an error or when no batch finished, and 130 when Ctrl-C
-stopped the run before a fault was found.
+or a no at a question stopped the run before a fault was found. At a
+terminal it asks before testing over Wi-Fi, and before going on without a
+server that is refusing requests; `-y` skips the questions.
 
 ## What needs sudo
 

@@ -3,6 +3,7 @@ package ui
 import (
 	"fmt"
 	"io"
+	"slices"
 	"strings"
 	"text/tabwriter"
 
@@ -38,6 +39,12 @@ func Final(w io.Writer, rep *run.Report, color, verbose bool) {
 	}
 	for _, s := range rep.Skipped {
 		fmt.Fprintf(w, "Skipped   %s: %s\n", s.What, s.Why)
+	}
+	if rep.Declined != "" {
+		// The person stopped the run at a question: there is nothing to
+		// tabulate or judge.
+		fmt.Fprintln(w, pal.yellow("Stopped   "+rep.Declined+"; nothing was tested"))
+		return
 	}
 	if rep.Interrupted {
 		fmt.Fprintln(w, pal.yellow("Stopped   interrupted; the verdict covers the batches that finished"))
@@ -89,15 +96,27 @@ func Final(w io.Writer, rep *run.Report, color, verbose bool) {
 	}
 	tw.Flush()
 
-	if len(rep.Retests) > 0 || len(rep.Traces) > 0 {
+	if len(rep.Retests) > 0 || len(rep.Traces) > 0 || len(rep.ServerPings) > 0 {
 		fmt.Fprintln(w, "\nFollow-ups")
+		rt := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
 		for _, r := range rep.Retests {
-			fmt.Fprintf(w, "  %-24s %d of %d bad", retestName(r), r.Bad, r.Total)
+			line := fmt.Sprintf("  %s\t%s\t%d of %d bad", r.Target, retestName(r), r.Bad, r.Total)
 			if r.Note != "" {
-				fmt.Fprintf(w, "  (%s)", r.Note)
+				line += fmt.Sprintf("  (%s)", r.Note)
 			}
-			fmt.Fprintln(w)
+			fmt.Fprintln(rt, line)
 		}
+		for _, p := range rep.ServerPings {
+			result := fmt.Sprintf("no reply to %d", p.Sent)
+			if p.Recv > 0 {
+				result = fmt.Sprintf("%d of %d lost", p.Sent-p.Recv, p.Sent)
+				if p.RTTMs != nil {
+					result += fmt.Sprintf(", %.0f ms", *p.RTTMs)
+				}
+			}
+			fmt.Fprintf(rt, "  %s\tping %s\t%s\n", p.Target, p.Addr, result)
+		}
+		rt.Flush()
 		for _, tr := range rep.Traces {
 			if tr.FinalLoss != nil {
 				fmt.Fprintf(w, "  traceroute to %-10s %s loss at the last hop\n", tr.Edge, pct(*tr.FinalLoss))
@@ -121,7 +140,7 @@ func Final(w io.Writer, rep *run.Report, color, verbose bool) {
 		fmt.Fprintln(w, pal.red(pal.bold(fmt.Sprintf("Verdict   %s (pattern %d)", v.Name, v.Pattern))))
 		fmt.Fprintf(w, "Where     %s\n", v.Segment)
 		fmt.Fprintf(w, "How sure  %s\n", v.Confidence)
-		fmt.Fprintf(w, "Affected  %s\n", strings.Join(v.Groups, ", "))
+		fmt.Fprintf(w, "Affected  %s\n", affected(rep, v.Groups))
 		for i, e := range v.Evidence {
 			label := "Because   "
 			if i > 0 {
@@ -145,6 +164,55 @@ func Final(w io.Writer, rep *run.Report, color, verbose bool) {
 		fmt.Fprintf(w, "Saved     %s\n", rep.PcapPath)
 	}
 	fmt.Fprintf(w, "Moved     %s in %.0f s\n", humanBytes(rep.Bytes), rep.Elapsed.Seconds())
+}
+
+// affected names the groups of a verdict and, for each, its targets that
+// had bad or reset connections and how many, the most affected first: one
+// hampered connection must not read like a target where every one was bad.
+func affected(rep *run.Report, groups []string) string {
+	type count struct {
+		name       string
+		bad, total int
+	}
+	var out []string
+	for _, g := range groups {
+		label := g
+		if g == config.ControlGroup {
+			label = "independent test servers"
+		}
+		var counts []*count
+		for _, b := range rep.Batches {
+			if b.Target.Group != g || b.Refused != 0 {
+				continue
+			}
+			i := slices.IndexFunc(counts, func(c *count) bool { return c.name == b.Target.Name })
+			if i < 0 {
+				counts = append(counts, &count{name: b.Target.Name})
+				i = len(counts) - 1
+			}
+			for _, c := range b.Conns {
+				if c.Retest != "" {
+					continue
+				}
+				counts[i].total++
+				if record.IsBad(c.Class) || c.Class == record.ClassReset {
+					counts[i].bad++
+				}
+			}
+		}
+		slices.SortStableFunc(counts, func(a, b *count) int { return b.bad*a.total - a.bad*b.total })
+		var targets []string
+		for _, c := range counts {
+			if c.bad > 0 {
+				targets = append(targets, fmt.Sprintf("%s (%d of %d bad)", c.name, c.bad, c.total))
+			}
+		}
+		if len(targets) > 0 {
+			label += ": " + strings.Join(targets, ", ")
+		}
+		out = append(out, label)
+	}
+	return strings.Join(out, "; ")
 }
 
 func retestName(r record.Retest) string {

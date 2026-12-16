@@ -63,6 +63,7 @@ type Live struct {
 	batches map[string]*liveBatch
 	order   []string
 	drawn   int
+	asking  bool // a question waits for its answer: draw nothing under it
 	started bool
 	stop    chan struct{}
 	done    chan struct{}
@@ -227,7 +228,27 @@ func (l *Live) erase() {
 	}
 }
 
+// Ask prints a question above the live block, leaves the cursor after it,
+// and returns what answer returns. Until then nothing is redrawn, so the
+// answer is typed on the question's own line.
+func (l *Live) Ask(question string, answer func() bool) bool {
+	l.mu.Lock()
+	l.erase()
+	fmt.Fprint(l.w, question)
+	l.asking = true
+	l.mu.Unlock()
+	defer func() {
+		l.mu.Lock()
+		l.asking = false
+		l.mu.Unlock()
+	}()
+	return answer()
+}
+
 func (l *Live) redraw(now time.Time) {
+	if l.asking {
+		return
+	}
 	l.erase()
 	n := 0
 	for _, id := range l.order {

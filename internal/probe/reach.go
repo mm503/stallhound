@@ -71,6 +71,39 @@ type ICMPResult struct {
 	RTTs []time.Duration
 }
 
+// PingResult is one series of small echoes to one address.
+type PingResult struct {
+	Sent, Recv int
+	RTTMs      *float64 // mean of the answered echoes; nil when none was
+}
+
+// serverPingInterval is five echoes a second, the most one host is sent.
+const serverPingInterval = 200 * time.Millisecond
+
+// PingAddr sends 56-byte echoes to ip for window, five a second. It is for
+// the address a bad connection went to, which the configured ping targets
+// say nothing about. Echoes in flight when ctx ends are not counted as lost.
+func (e *Env) PingAddr(ctx context.Context, ip netip.Addr, window time.Duration) (PingResult, error) {
+	family := "ipv4"
+	if ip.Is6() {
+		family = "ipv6"
+	}
+	count := max(int(window/serverPingInterval), 1)
+	st, err := ping(ctx, ip, family, ICMPSmall, count, serverPingInterval, window+2*time.Second, false)
+	if err != nil {
+		return PingResult{}, err
+	}
+	res := PingResult{Sent: st.sent, Recv: min(st.recv, st.sent)}
+	if len(st.rtts) > 0 {
+		var sum time.Duration
+		for _, r := range st.rtts {
+			sum += r
+		}
+		res.RTTMs = ms(sum / time.Duration(len(st.rtts)))
+	}
+	return res, nil
+}
+
 // ICMPWindow pings the target for one window at both sizes, with Don't
 // Fragment set on the large one, sharing the target's packet rate between
 // the two. It stops early, with what it has, when ctx ends; echoes in flight

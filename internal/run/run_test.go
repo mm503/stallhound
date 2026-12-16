@@ -266,6 +266,8 @@ func TestRefusedRetestIsDropped(t *testing.T) {
 	}
 	if ev := strings.Join(rep.Result.Verdicts[0].Evidence, "\n"); !strings.Contains(ev, "not repeated on the same target") {
 		t.Errorf("evidence = %q; a refused re-test must not count as a reproduction", ev)
+	} else if !strings.Contains(ev, "cdn answered HTTP 429 later in this run") {
+		t.Errorf("evidence = %q; it does not say that the target was limiting requests", ev)
 	}
 }
 
@@ -410,5 +412,51 @@ func TestResetTriggersFollowUps(t *testing.T) {
 	}
 	if len(rep.Retests) == 0 {
 		t.Error("no follow-up ran for the reset connection")
+	}
+}
+
+// After the re-tests, the follow-up pings the server the bad connection
+// went to: the run's other pings go to fixed hosts and say nothing about it.
+func TestFollowUpPingsTheAffectedServer(t *testing.T) {
+	privs := probe.DetectPrivileges()
+	if !privs.ICMP {
+		t.Skipf("ICMP not permitted for this user here: %s", privs.ICMPWhy)
+	}
+	shortFollowUpGap(t)
+	old := serverPingWindow
+	serverPingWindow = 3 * time.Second // 15 echoes: the evidence needs 10
+	t.Cleanup(func() { serverPingWindow = old })
+	r, p := runner(t, server(t, true), server(t, false))
+	r.Privs.ICMP = true
+	rep := r.Run(context.Background(), p)
+	if len(rep.ServerPings) != 1 {
+		t.Fatalf("server pings = %+v, want one for the stalled target", rep.ServerPings)
+	}
+	sp := rep.ServerPings[0]
+	if sp.Target != "cdn" || sp.Group != "cdn" || sp.Addr != "127.0.0.1" || sp.Sent < 10 || sp.Recv != sp.Sent || sp.RTTMs == nil {
+		t.Errorf("server ping = %+v, want every echo to 127.0.0.1 answered", sp)
+	}
+	if ev := strings.Join(rep.Result.Verdicts[0].Evidence, "\n"); !strings.Contains(ev, "pings to cdn's server 127.0.0.1 were clean: 0.0% lost") {
+		t.Errorf("verdict does not use the server ping: %v", rep.Result.Verdicts[0].Evidence)
+	}
+}
+
+// A target that refuses the pre-flight request is skipped with a reason
+// that says what happened: nothing failed to resolve.
+func TestPreflightRefusalIsExplained(t *testing.T) {
+	no := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "slow down", http.StatusTooManyRequests)
+	}))
+	t.Cleanup(no.Close)
+	r, p := runner(t, no, server(t, false))
+	rep := r.Run(context.Background(), p)
+	var why string
+	for _, s := range rep.Skipped {
+		if strings.HasPrefix(s.What, "cdn") {
+			why = s.Why
+		}
+	}
+	if !strings.Contains(why, "answered HTTP 429") || !strings.Contains(why, "wait before you test it again") || strings.Contains(why, "resolving") {
+		t.Errorf("skip reason = %q; want the refusal named and explained", why)
 	}
 }

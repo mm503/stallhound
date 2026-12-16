@@ -47,8 +47,8 @@ syntax (`100ms`, `15m`, `2h`) plus `d` for days; a bare number is seconds.
 | --- | --- | --- |
 | `stall_seconds` | `2` | A longest stall at or above this makes a connection `stalled` |
 | `crawl_fraction` | `0.10` | Goodput below this share of the batch median is `crawl` |
-| `ooo_ratio` | `0.02` | An out-of-order ratio above this is `lossy` |
-| `upload_retrans_ratio` | `0.01` | An upload loss ratio above this is `lossy` |
+| `ooo_ratio` | `0.02` | An out-of-order ratio above this is `lossy`, on a connection it held back (see [Diagnosis](diagnosis.md#loss-that-held-a-connection-back)) |
+| `upload_retrans_ratio` | `0.01` | An upload loss ratio above this is `lossy`, on an upload it held back |
 | `slow_fraction` | `0.50` | Goodput below this share of the batch median is `slow` |
 
 ## `capture`

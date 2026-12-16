@@ -9,6 +9,8 @@ import (
 	"net/http"
 	"net/netip"
 	"os"
+	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -17,6 +19,7 @@ import (
 	"github.com/mm503/stallhound/internal/evidence"
 	"github.com/mm503/stallhound/internal/plugins"
 	"github.com/mm503/stallhound/internal/probe"
+	"github.com/mm503/stallhound/internal/record"
 )
 
 const (
@@ -35,6 +38,10 @@ type Runner struct {
 	ConfigPath string
 	Opts       Options
 	Sink       Sink
+	// Ask puts a yes-or-no question to the person running the check and
+	// returns the answer; it returns false when ctx ends first. Nil when
+	// there is nobody to ask: the run then goes on without asking.
+	Ask func(ctx context.Context, question string) bool
 }
 
 // runState accumulates one run's results; its methods are safe for
@@ -118,10 +125,52 @@ func (r *Runner) Run(ctx context.Context, p Plan) *Report {
 	if !r.Privs.Raw {
 		st.skip("traceroute", "needs root: run with sudo")
 	}
+	// stopped ends the run at a question the person answered with no, or
+	// at which they pressed Ctrl-C.
+	stopped := func(why string) *Report {
+		rep := st.rep
+		if rep.Interrupted = ctx.Err() != nil; !rep.Interrupted {
+			rep.Declined = why
+		}
+		rep.Bytes = r.Env.Budget.Used()
+		rep.Elapsed = time.Since(start)
+		return rep
+	}
 	if r.Link.Kind == probe.LinkWiFi {
 		st.note("%s is Wi-Fi: results include your Wi-Fi link", r.Link.Iface)
+		// Asked before anything is sent: Wi-Fi alone slows and stalls
+		// connections, and the run cannot tell that from the line.
+		if r.Ask != nil && !r.Ask(ctx, fmt.Sprintf("%s is Wi-Fi, so the results will include your Wi-Fi link. A wired connection gives a cleaner result. Continue over Wi-Fi?", r.Link.Iface)) {
+			return stopped("you chose not to test over Wi-Fi")
+		}
 	}
+	planned := p
 	p = r.validate(ctx, st, p)
+	// A server that refuses the first request is limiting this address,
+	// usually after many tests in a short time. The run can go on without
+	// it, but waiting may be the better choice, so ask.
+	if r.Ask != nil && ctx.Err() == nil && len(p.Downloads) > 0 {
+		var names []string
+		code := 0
+		for _, ts := range [][]*config.Target{planned.Downloads, planned.Uploads, planned.Longs} {
+			for _, t := range ts {
+				if c, ok := r.Env.Budget.Refused(t.Name); ok && !slices.Contains(names, t.Name) {
+					names = append(names, t.Name)
+					code = c
+				}
+			}
+		}
+		if len(names) > 0 {
+			verb, them := "is", "it"
+			if len(names) > 1 {
+				verb, them = "are", "them"
+			}
+			if !r.Ask(ctx, fmt.Sprintf("%s %s refusing requests from your address for now (HTTP %d). That usually passes after a wait. Continue without %s?",
+				strings.Join(names, " and "), verb, code, them)) {
+				return stopped("you chose to wait for " + strings.Join(names, " and "))
+			}
+		}
+	}
 	gw0 := r.gateway(ctx, st)
 	opticsRx, opticsLow := r.optics(ctx, st)
 	r.idlePings(ctx, st, p.Pings)
@@ -162,8 +211,16 @@ func (r *Runner) Run(ctx context.Context, p Plan) *Report {
 	}
 
 	rep := st.rep
+	// Targets that refused a batch or a re-test: they were limiting this
+	// address, which the verdict about them has to say.
+	var refused []assess.Refusal
+	for _, b := range rep.Batches {
+		if b.Refused != 0 && !slices.ContainsFunc(refused, func(x assess.Refusal) bool { return x.Target == b.Target.Name }) {
+			refused = append(refused, assess.Refusal{Target: b.Target.Name, Code: b.Refused})
+		}
+	}
 	rep.Result = assess.Assess(assess.Run{Batches: st.batches, Connects: rep.Connects, Pings: st.pings,
-		Retests: rep.Retests, Captures: rep.Captures, OpticsRx: opticsRx, OpticsLow: opticsLow, Failover: failover},
+		ServerPings: rep.ServerPings, Retests: rep.Retests, Refused: refused, Captures: rep.Captures, OpticsRx: opticsRx, OpticsLow: opticsLow, Failover: failover},
 		r.Cfg.Classify)
 	rep.Next = nextSteps(rep, r.Cap != nil)
 	rep.Bytes = r.Env.Budget.Used()
@@ -193,10 +250,12 @@ func (r *Runner) validate(ctx context.Context, st *runState, p Plan) Plan {
 					case errors.As(err, &nf):
 						st.note("%s has no %s route or address; skipping %s for it", t.Name, famName(f), famName(f))
 					case errors.As(err, &se), errors.As(err, &un):
+						why := err.Error()
 						if se != nil && (se.Code == http.StatusTooManyRequests || se.Code == http.StatusForbidden) {
 							r.Env.Budget.Refuse(t.Name, se.Code)
+							why = fmt.Sprintf("it answered HTTP %d: it is refusing requests from your address for now, usually after many tests in a short time; wait before you test it again", se.Code)
 						}
-						st.skip(fmt.Sprintf("%s (%s)", t.Name, famName(f)), err.Error())
+						st.skip(fmt.Sprintf("%s (%s)", t.Name, famName(f)), why)
 					case ctx.Err() != nil:
 						// Ctrl-C: nothing will be probed anyway.
 					default:
@@ -535,22 +594,33 @@ func sleepCtx(ctx context.Context, d time.Duration) {
 	}
 }
 
-// nextSteps suggests the commands that would settle the result.
+// nextSteps suggests the commands that would settle the result. They name
+// one target: the first that was bad in the group of the verdict the run is
+// surest of, so a weak second verdict does not send the user after it.
 func nextSteps(rep *Report, capturing bool) []string {
 	if !rep.Result.Fault() {
 		return nil
 	}
-	target := ""
-	bad := map[string]bool{}
-	for _, v := range rep.Result.Verdicts {
-		for _, g := range v.Groups {
-			bad[g] = true
+	rank := map[string]int{assess.Low: 0, assess.Medium: 1, assess.High: 2}
+	surest := rep.Result.Verdicts[0]
+	for _, v := range rep.Result.Verdicts[1:] {
+		if rank[v.Confidence] > rank[surest.Confidence] {
+			surest = v
 		}
 	}
+	target := ""
 	for _, b := range rep.Batches {
-		if bad[b.Target.Group] && b.Target.Kind == config.KindHTTPParallel {
-			target = " " + b.Target.Name
+		if target != "" {
 			break
+		}
+		if b.Target.Kind != config.KindHTTPParallel || b.Refused != 0 || !slices.Contains(surest.Groups, b.Target.Group) {
+			continue
+		}
+		for _, c := range b.Conns {
+			if c.Retest == "" && (record.IsBad(c.Class) || c.Class == record.ClassReset) {
+				target = " " + b.Target.Name
+				break
+			}
 		}
 	}
 	var out []string

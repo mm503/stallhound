@@ -62,8 +62,8 @@ named, plus one control and the ping targets when you named some.
    estimated from the download batches and they are re-classified (see
    [Diagnosis](diagnosis.md#a-batch-that-fills-the-wan-by-itself)).
 4. **Follow-ups.** For the two targets with the most bad or reset connections:
-   re-tests, a traceroute when raw sockets are available, and the capture
-   comparison. See [Using stallhound](usage.md#follow-up-tests).
+   re-tests, a ping to the affected server, a traceroute when raw sockets
+   are available, and the capture comparison. See [Using stallhound](usage.md#follow-up-tests).
 5. **Assess.** `assess.Assess` returns the verdicts and hints; `Run` adds the
    suggested next commands.
 

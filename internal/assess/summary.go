@@ -15,6 +15,18 @@ const (
 	cleanShare     = 0.05 // a group at or below this share is clean
 	senderIdleOOO  = 0.005
 	rttInflationMs = 50
+	// A server ping needs this many echoes to say anything, and loses
+	// packets when more than this share went unanswered: one lost echo in
+	// a short series is not loss.
+	serverPingMin  = 10
+	serverPingLoss = 0.05
+	// Out-of-order packets single out a batch's bad connections when they
+	// average more than this many times the ratio of the healthy
+	// connections beside them.
+	oooSingledFactor = 2
+	// Re-tests on the same path need this many connections, none of them
+	// bad, to say that a fault did not show again.
+	cleanRetestMin = 8
 )
 
 type batchSum struct {
@@ -22,14 +34,30 @@ type batchSum struct {
 	direction             string
 	total, bad            int
 	highOOO, oooKnown     int
-	oooBadSum             float64
-	oooBadN               int
+	oooBadSum, oooOKSum   float64 // out-of-order ratios of the bad and of the healthy connections
+	oooBadN, oooOKN       int
 	senderIdle, zeroByte  int
 	mtuStall, uploadLossy int
 	connectFail, rttInfl  int
 	edges                 map[string]*[2]int // edge -> {total, bad}
 	inflation             *float64
 	flush                 bool
+}
+
+// oooSingled reports whether out-of-order packets set the batch's bad
+// connections apart from the healthy ones beside them. The ratio is not a
+// loss rate: on a fast line one lost packet puts a whole window out of
+// order, so healthy connections show tens of percent, and a bad connection
+// with the same ratio has shown nothing of its own. With no healthy
+// connection to compare with, the ratio stands by itself.
+func (b *batchSum) oooSingled() bool {
+	if b.oooBadN == 0 {
+		return false
+	}
+	if b.oooOKN == 0 {
+		return true
+	}
+	return b.oooBadSum/float64(b.oooBadN) > oooSingledFactor*b.oooOKSum/float64(b.oooOKN)
 }
 
 func (b *batchSum) isBad() bool { return float64(b.bad) > badShareOpen*float64(b.total) || b.flush }
@@ -45,7 +73,9 @@ type state struct {
 	batches   []batchSum
 	connects  []connectObs
 	pings     []Ping
+	srvPings  []ServerPing
 	retests   []record.Retest
+	refused   []Refusal
 	captures  []Capture
 	opticsRx  *float64
 	opticsLow *float64
@@ -53,7 +83,7 @@ type state struct {
 }
 
 func newState(r Run, th config.Classify) *state {
-	s := &state{th: th, pings: r.Pings, retests: r.Retests, captures: r.Captures,
+	s := &state{th: th, pings: r.Pings, srvPings: r.ServerPings, retests: r.Retests, refused: r.Refused, captures: r.Captures,
 		opticsRx: r.OpticsRx, opticsLow: r.OpticsLow, failover: r.Failover}
 	for _, c := range r.Connects {
 		slow := c.ConnectMs != nil && *c.ConnectMs >= 1000
@@ -121,6 +151,9 @@ func (s *state) summarize(b Batch) batchSum {
 			if bad {
 				sum.oooBadSum += *c.OOORatio
 				sum.oooBadN++
+			} else {
+				sum.oooOKSum += *c.OOORatio
+				sum.oooOKN++
 			}
 		}
 		if (c.Class == record.ClassStalled || c.Class == record.ClassCrawl) && c.Direction == "download" &&
