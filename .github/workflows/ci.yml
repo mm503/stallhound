@@ -1,10 +1,12 @@
 name: ci
 
-# Checks every pull request and every push to main. The Linux runner compiles
-# and tests the Linux-only code (TCP_INFO sampler, packet capture) natively,
-# and the vet step keeps the darwin stubs that macOS development relies on
-# building. The macOS runner runs the suite natively, including the
-# TCP_CONNECTION_INFO sampler and the Don't Fragment ping.
+# Checks every pull request and every push to main, on Linux only. The
+# Linux-only code (TCP_INFO sampler, packet capture) is compiled and tested
+# natively; the darwin code is type-checked by `make vet` (GOOS=darwin go vet,
+# test files included) and cross-compiled by `make dist`. The darwin tests
+# are not run here: run `make test` on a Mac before a release that touches
+# darwin code. (macOS runners were dropped because they were too often
+# unavailable and held up releases.)
 
 on:
   pull_request:
@@ -43,12 +45,3 @@ jobs:
       - name: static binaries
         run: make dist
 
-  macos:
-    runs-on: macos-latest
-    steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-go@v7
-        with:
-          go-version-file: go.mod
-      - name: test
-        run: go test ./...

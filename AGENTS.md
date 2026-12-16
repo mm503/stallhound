@@ -128,7 +128,9 @@ rules and thresholds.
   `bsdbpf` panics when no device opens and cannot attach a filter.
 - The binary must stay static: `CGO_ENABLED=0`. Do not add a dependency that
   needs cgo.
-- darwin tests run natively on a Mac, and CI runs them on a macOS runner.
+- darwin tests run natively on a Mac only: CI is Linux-only and just vets and
+  cross-compiles the darwin code. Run `make test` on a Mac after changing
+  darwin files.
   To run Linux-tagged tests from macOS, cross-compile with `go test -c` and
   run the binary in a `debian:trixie` container; see `docs/development.md`.
 
