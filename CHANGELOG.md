@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.2.2](https://github.com/mm503/stallhound/compare/v0.2.1...v0.2.2) (2026-12-16)
+
+
+### Features
+
+* judge loss by harm, ping the affected server and ask before a doubtful run ([ce08a0c](https://github.com/mm503/stallhound/commit/ce08a0c17baa89ccf9ca12fd00c359ad2308efb9))
+
+
+### Bug Fixes
+
+* count a stall only over samples that showed no growth ([a18f520](https://github.com/mm503/stallhound/commit/a18f520207f6e1341f976a97b99e58074ad609bb))
+* keep setup failures, wrong-size downloads and unrelated follow-ups out of verdicts ([dab6c41](https://github.com/mm503/stallhound/commit/dab6c41fbf49cba455f179efb47e7b920a84bc13))
+
 ## [0.2.1](https://github.com/mm503/stallhound/compare/v0.2.0...v0.2.1) (2026-12-16)
 
 
