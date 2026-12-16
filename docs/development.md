@@ -22,8 +22,9 @@ commit, because the files for the other system are not compiled otherwise.
 linux/amd64, linux/arm64, darwin/arm64 and darwin/amd64 into `dist/`.
 `make linux` builds only the two Linux ones.
 
-CI runs `make vet`, `make test` and `make dist` on Ubuntu, and `go test ./...`
-on a macOS runner, so both systems' native code is tested.
+CI runs `make vet`, `make test` and `make dist` on Ubuntu only. The darwin
+code is vetted and cross-compiled there but its tests are not run, so run
+`make test` on a Mac after changing darwin-tagged files.
 
 ## Testing on both systems
 
