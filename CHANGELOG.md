@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.2.1](https://github.com/mm503/stallhound/compare/v0.2.0...v0.2.1) (2026-12-16)
+
+
+### Bug Fixes
+
+* judge self-congestion against a measured line speed and show batch totals ([e5bef32](https://github.com/mm503/stallhound/commit/e5bef327c6ab4bd9d03daab9ab59faef316467d3))
+
 ## [0.2.0](https://github.com/mm503/stallhound/compare/v0.1.2...v0.2.0) (2026-12-15)
 
 
