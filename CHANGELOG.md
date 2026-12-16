@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.2.3](https://github.com/mm503/stallhound/compare/v0.2.2...v0.2.3) (2026-12-16)
+
+
+### Features
+
+* bump release ([d993be6](https://github.com/mm503/stallhound/commit/d993be6f5c4a6a1e7ff940eb97ea28307ca8d761))
+
 ## [0.2.2](https://github.com/mm503/stallhound/compare/v0.2.1...v0.2.2) (2026-12-16)
 
 
