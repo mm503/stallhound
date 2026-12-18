@@ -100,4 +100,4 @@ binaries for amd64 and arm64 with their checksums.
 - [docs/configuration.md](docs/configuration.md): your own targets and plugins
 - [docs/architecture.md](docs/architecture.md), [docs/development.md](docs/development.md)
 - [The design](docs/superpowers/specs/2026-12-15-on-demand-check-design.md)
-- [AGENTS.md](AGENTS.md): guide for AI coding agents (`CLAUDE.md` imports it)
+- [AGENTS.md](AGENTS.md): guide for AI coding agents (`CLAUDE.md` is a symlink to it)
