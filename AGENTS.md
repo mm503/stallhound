@@ -23,28 +23,14 @@ documentation: `docs/`.
 | Rewrite the UI golden files | `go test ./internal/ui -update` |
 | A real check against the public servers | `go run ./cmd/stallhound --plain` |
 
-Run `make vet` and `make test` before calling a change done. Linux-only and
+Run `gofmt -l .`, `make vet` and `make test` before calling a change done;
+CI fails on any file `gofmt` lists. Linux-only and
 macOS-only files are not compiled by a plain `go build` on the other system:
 `make vet` is what catches a broken build for either.
 
 ## Where things are
 
-| Path | What |
-| --- | --- |
-| `cmd/stallhound/main.go` | CLI: `check`, `targets`, `version`, flags, signals |
-| `internal/config` | YAML config, defaults, validation, rate-limit rules; `builtin.yaml` (the built-in targets); `paths.go` (config file lookup) |
-| `internal/record` | In-memory record types (`Conn`, `Retest`, `Capture`, `Obs`) |
-| `internal/tcpinfo` | `TCP_INFO` and `TCP_CONNECTION_INFO` samplers and `Derive` (per-connection metrics) |
-| `internal/classify` | Connection classes |
-| `internal/probe` | Dialer and all probes, ping, traceroute, link detection, the follow-up re-tests, DNS, the per-run refusal list |
-| `internal/assess` | `assess.go` (`Assess`, repeats), `rules.go` (the pattern rules), `summary.go` (batch summaries, thresholds) |
-| `internal/evidence` | Packet ring (Linux and macOS), pcap analysis, WAN capture. No bundles |
-| `internal/plugins` | Optics and gateway status |
-| `internal/run` | `MakePlan`, `Runner.Run` (pre-flight, batches, follow-ups), events, `Report` |
-| `internal/ui` | Live view, plain output, final screen; golden files in `testdata/` |
-| `internal/sim` | Synthetic data for tests, including the motivating incident |
-| `config.example.yaml` | Example config (copy it to `~/.config/stallhound/config.yaml`) |
-
+Each package under `internal/` opens with a doc comment saying what it holds.
 `docs/architecture.md` explains the data flow; `docs/diagnosis.md` lists the
 rules and thresholds.
 
@@ -146,7 +132,7 @@ background agent are listed in `agentKeys` and are refused by name.
 ## Commits and releases
 
 Use conventional commit subjects (`feat:`, `fix:`, `docs:`, `ci:`,
-`refactor:`, `test:`); the version and changelog are meant to be derived from
+`refactor:`, `test:`); release-please derives the version and changelog from
 them. The Makefile injects the version at build time with
 `-ldflags "-X main.version=..."` from `git describe`.
 
