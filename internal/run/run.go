@@ -176,13 +176,9 @@ func (r *Runner) Run(ctx context.Context, p Plan) *Report {
 	opticsRx, opticsLow := r.optics(ctx, st)
 	r.idlePings(ctx, st, p.Pings)
 
-	st.emit(Phase{"downloads"})
-	r.downloads(ctx, st, p)
-	if len(p.Uploads)+len(p.Longs) > 0 && ctx.Err() == nil {
-		st.emit(Phase{"upload"})
-		for _, t := range p.Uploads {
-			r.eachFamily(ctx, st, t, p.Pings, func(ctx context.Context, fam string) *probe.Batch { return r.Env.RunUpload(ctx, t, fam) })
-		}
+	r.rounds(ctx, st, p)
+	if len(p.Longs) > 0 && ctx.Err() == nil {
+		st.emit(Phase{"long downloads"})
 		for _, t := range p.Longs {
 			r.eachFamily(ctx, st, t, p.Pings, func(ctx context.Context, fam string) *probe.Batch { return r.Env.RunLong(ctx, t, fam) })
 		}
@@ -202,6 +198,7 @@ func (r *Runner) Run(ctx context.Context, p Plan) *Report {
 		st.note("%s", ndtNote(server, conns))
 	}
 	r.lineSpeed(st)
+	r.uploads(st)
 	if r.Opts.FollowUps && ctx.Err() == nil {
 		r.followUps(ctx, st)
 	}
@@ -238,15 +235,15 @@ func (r *Runner) Run(ctx context.Context, p Plan) *Report {
 
 // validate drops targets and families that cannot be probed, saying why.
 func (r *Runner) validate(ctx context.Context, st *runState, p Plan) Plan {
+	missing := &familyCheck{lacking: map[string][]string{}, ok: map[string]bool{}}
 	check := func(ts []*config.Target) []*config.Target {
 		fams := make([][]string, len(ts))
 		var wg sync.WaitGroup
 		for i, t := range ts {
 			wg.Go(func() {
+				type skip struct{ fam, why string }
+				var skips []skip
 				for _, f := range t.Families {
-					if _, refused := r.Env.Budget.Refused(t.Name); refused {
-						break // it turned one family away: do not ask it again
-					}
 					err := r.Env.Validate(ctx, t, f)
 					var (
 						nf *probe.ErrNoFamily
@@ -257,14 +254,16 @@ func (r *Runner) validate(ctx context.Context, st *runState, p Plan) Plan {
 					case err == nil:
 						fams[i] = append(fams[i], f)
 					case errors.As(err, &nf):
-						st.note("%s has no %s route or address; skipping %s for it", t.Name, famName(f), famName(f))
+						missing.add(f, t.Name)
+					case se429(err, &se):
+						// It turned this address away, so no family of it is
+						// tested: not the ones left, nor one that passed.
+						r.Env.Budget.Refuse(t.Name, se.Code)
+						st.skip(t.Name, fmt.Sprintf("it answered HTTP %d: it is refusing requests from your address for now, usually after many tests in a short time; wait before you test it again", se.Code))
+						fams[i] = nil
+						return
 					case errors.As(err, &se), errors.As(err, &un):
-						why := err.Error()
-						if se != nil && (se.Code == http.StatusTooManyRequests || se.Code == http.StatusForbidden) {
-							r.Env.Budget.Refuse(t.Name, se.Code)
-							why = fmt.Sprintf("it answered HTTP %d: it is refusing requests from your address for now, usually after many tests in a short time; wait before you test it again", se.Code)
-						}
-						st.skip(fmt.Sprintf("%s (%s)", t.Name, famName(f)), why)
+						skips = append(skips, skip{f, err.Error()})
 					case ctx.Err() != nil:
 						// Ctrl-C: nothing will be probed anyway.
 					default:
@@ -273,6 +272,16 @@ func (r *Runner) validate(ctx context.Context, st *runState, p Plan) Plan {
 						fams[i] = append(fams[i], f)
 						st.note("%s (%s) failed its pre-flight check: %v; probing it anyway", t.Name, famName(f), err)
 					}
+					if err == nil {
+						missing.reached(f)
+					}
+				}
+				if len(skips) == 2 && skips[0].why == skips[1].why {
+					st.skip(t.Name, skips[0].why) // one reason, told once
+					return
+				}
+				for _, s := range skips {
+					st.skip(fmt.Sprintf("%s (%s)", t.Name, famName(s.fam)), s.why)
 				}
 			})
 		}
@@ -287,15 +296,79 @@ func (r *Runner) validate(ctx context.Context, st *runState, p Plan) Plan {
 		return kept
 	}
 	p.Downloads, p.Uploads, p.Longs = check(p.Downloads), check(p.Uploads), check(p.Longs)
-	p.Connects = r.connectFamilies(ctx, st, p.Connects)
+	noAddr := &familyCheck{lacking: map[string][]string{}, ok: map[string]bool{}}
+	p.Connects = r.connectFamilies(ctx, noAddr, p.Connects)
+	if ctx.Err() != nil {
+		return p
+	}
+	for _, f := range []string{"ipv4", "ipv6"} {
+		names := missing.lacking[f]
+		if len(names) > 0 && !missing.ok[f] {
+			// Not one target could be reached over it: that is this
+			// connection, not the targets. Say it once.
+			other := "IPv4"
+			if f == "ipv4" {
+				other = "IPv6"
+			}
+			st.rep.NoFamily = f
+			st.note("this connection has no %s, so only %s is tested", famName(f), other)
+			continue
+		}
+		if len(names) > 0 {
+			st.note("no %s route or address for %s; skipping %s there", famName(f), joinNames(names), famName(f))
+		}
+		if names := noAddr.lacking[f]; len(names) > 0 {
+			has := "has"
+			if len(names) > 1 {
+				has = "have"
+			}
+			st.note("%s %s no %s address; skipping that connect check", joinNames(names), has, famName(f))
+		}
+	}
 	return p
+}
+
+// se429 reports whether err is a target's refusal (HTTP 429 or 403), and
+// sets se to it.
+func se429(err error, se **probe.StatusError) bool {
+	return errors.As(err, se) && ((*se).Code == http.StatusTooManyRequests || (*se).Code == http.StatusForbidden)
+}
+
+// familyCheck collects, per IP family, the targets that cannot be reached
+// over it and whether any could.
+type familyCheck struct {
+	mu      sync.Mutex
+	lacking map[string][]string
+	ok      map[string]bool
+}
+
+func (c *familyCheck) add(family, target string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.lacking[family] = append(c.lacking[family], target)
+}
+
+func (c *familyCheck) reached(family string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.ok[family] = true
+}
+
+// joinNames lists names in alphabetical order: checks end in any order.
+func joinNames(names []string) string {
+	names = slices.Clone(names)
+	slices.Sort(names)
+	if n := len(names); n > 1 {
+		return strings.Join(names[:n-1], ", ") + " and " + names[n-1]
+	}
+	return strings.Join(names, "")
 }
 
 // connectFamilies drops the families of connect checks whose host has no
 // address in them: such a check cannot connect, and its failure would read
 // as a fault. Only a lookup is done, so the connect itself stays the first
 // one to the host; any other lookup error is left to the check to report.
-func (r *Runner) connectFamilies(ctx context.Context, st *runState, ts []*config.Target) []*config.Target {
+func (r *Runner) connectFamilies(ctx context.Context, noAddr *familyCheck, ts []*config.Target) []*config.Target {
 	fams := make([][]string, len(ts))
 	var wg sync.WaitGroup
 	for i, t := range ts {
@@ -308,7 +381,7 @@ func (r *Runner) connectFamilies(ctx context.Context, st *runState, ts []*config
 				if r.hasAddress(ctx, host, f) {
 					fams[i] = append(fams[i], f)
 				} else if ctx.Err() == nil {
-					st.note("%s has no %s address; skipping its %s connect check", t.Name, famName(f), famName(f))
+					noAddr.add(f, t.Name)
 				}
 			}
 		})
@@ -348,14 +421,17 @@ func famName(f string) string {
 	return "IPv4"
 }
 
-// downloads runs every download target and family, Repeat times, keeping
-// repeats of one target Every apart. The connect checks run alongside the
-// first batch, so they see the link under load, or after the downloads when
-// no batch ran.
-func (r *Runner) downloads(ctx context.Context, st *runState, p Plan) {
+// rounds runs every download and then every upload, over each family,
+// Repeat times, keeping repeats of one target Every apart. The connect
+// checks run alongside the first download, so they see the link under load,
+// or after the first round when no download ran.
+func (r *Runner) rounds(ctx context.Context, st *runState, p Plan) {
 	var connects sync.WaitGroup
 	started := false
 	startConnects := func() {
+		if started {
+			return
+		}
 		started = true
 		for _, c := range p.Connects {
 			for _, cf := range c.Families {
@@ -372,8 +448,8 @@ func (r *Runner) downloads(ctx context.Context, st *runState, p Plan) {
 		}
 	}
 	last := map[string]time.Time{}
-	for round := 1; round <= r.Opts.Repeat && ctx.Err() == nil; round++ {
-		for _, t := range p.Downloads {
+	each := func(ts []*config.Target, run func(context.Context, *config.Target, string) *probe.Batch) {
+		for _, t := range ts {
 			for _, fam := range t.Families {
 				if ctx.Err() != nil || st.refused(t) {
 					break
@@ -386,19 +462,33 @@ func (r *Runner) downloads(ctx context.Context, st *runState, p Plan) {
 					}
 				}
 				last[key] = time.Now()
-				if !started {
+				if t.Kind == config.KindHTTPParallel {
 					startConnects()
 				}
-				r.oneBatch(ctx, st, t, fam, p.Pings, func(ctx context.Context) *probe.Batch {
-					return r.Env.RunParallel(ctx, t, fam, probe.BatchOpts{})
-				})
+				r.oneBatch(ctx, st, t, fam, p.Pings, func(ctx context.Context) *probe.Batch { return run(ctx, t, fam) })
 			}
 		}
 	}
-	if !started && ctx.Err() == nil {
-		startConnects()
+	for round := 1; round <= r.Opts.Repeat && ctx.Err() == nil; round++ {
+		of := ""
+		if r.Opts.Repeat > 1 {
+			of = fmt.Sprintf(", round %d of %d", round, r.Opts.Repeat)
+		}
+		if len(p.Downloads) > 0 {
+			st.emit(Phase{"downloads" + of})
+			each(p.Downloads, func(ctx context.Context, t *config.Target, fam string) *probe.Batch {
+				return r.Env.RunParallel(ctx, t, fam, probe.BatchOpts{})
+			})
+		}
+		if ctx.Err() == nil {
+			startConnects()
+		}
+		connects.Wait() // so an upload has the line to itself
+		if len(p.Uploads) > 0 && ctx.Err() == nil {
+			st.emit(Phase{"uploads" + of})
+			each(p.Uploads, r.Env.RunUpload)
+		}
 	}
-	connects.Wait()
 }
 
 func (r *Runner) eachFamily(ctx context.Context, st *runState, t *config.Target, pings []*config.Target, run func(context.Context, string) *probe.Batch) {
@@ -605,7 +695,9 @@ func sleepCtx(ctx context.Context, d time.Duration) {
 
 // nextSteps suggests the commands that would settle the result. They name
 // one target: the first that was bad in the group of the verdict the run is
-// surest of, so a weak second verdict does not send the user after it.
+// surest of, so a weak second verdict does not send the user after it. A
+// target that refused part of this run is named in rep.WaitFor: repeating it
+// at once would only be refused again.
 func nextSteps(rep *Report, capturing bool) []string {
 	if !rep.Result.Fault() {
 		return nil
@@ -617,19 +709,24 @@ func nextSteps(rep *Report, capturing bool) []string {
 			surest = v
 		}
 	}
-	target := ""
+	target, name := "", ""
 	for _, b := range rep.Batches {
 		if target != "" {
 			break
 		}
-		if b.Target.Kind != config.KindHTTPParallel || b.Refused != 0 || !slices.Contains(surest.Groups, b.Target.Group) {
+		if b.Target.Kind != config.KindHTTPParallel && b.Target.Kind != config.KindUpload || b.Refused != 0 || !slices.Contains(surest.Groups, b.Target.Group) {
 			continue
 		}
 		for _, c := range b.Conns {
 			if c.Retest == "" && (record.IsBad(c.Class) || c.Class == record.ClassReset) {
-				target = " " + shellQuote(targetArg(b.Target))
+				target, name = " "+shellQuote(targetArg(b.Target)), b.Target.Name
 				break
 			}
+		}
+	}
+	for _, b := range rep.Batches {
+		if name != "" && b.Refused != 0 && b.Target.Name == name {
+			rep.WaitFor = name
 		}
 	}
 	cmd := "stallhound check"

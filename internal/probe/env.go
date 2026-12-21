@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/mm503/stallhound/internal/config"
+	"github.com/mm503/stallhound/internal/record"
 	"github.com/mm503/stallhound/internal/tcpinfo"
 )
 
@@ -44,6 +45,9 @@ type Env struct {
 	// DownLine stands in for the line speed of downloads when none is
 	// configured. The runner sets it once the download batches are done.
 	DownLine LineEstimate
+	// UpBaseline is the run's fastest upload, which repeats of an upload are
+	// compared with. The runner sets it once the uploads are done.
+	UpBaseline *record.Baseline
 	// Watch, when set, is told about every flow connection as it opens.
 	// It is called from the flow's goroutine and must not block.
 	Watch func(FlowStart)

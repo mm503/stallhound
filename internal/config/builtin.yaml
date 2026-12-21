@@ -1,8 +1,9 @@
 # Built-in targets. A config file replaces any of them by giving a target
 # the same name, and turns them all off with builtin_targets: false.
 targets:
-  # Fastly: where the motivating stalls happened.
-  - {name: debian-fastly, group: fastly, kind: http_parallel, url: "https://deb.debian.org/debian/dists/trixie/main/Contents-amd64.gz"}
+  # Fastly: where the motivating stalls happened. The object has to be longer
+  # than the 20 MiB each connection asks for: Contents-amd64.gz (12.7 MB) is not.
+  - {name: debian-fastly, group: fastly, kind: http_parallel, url: "https://deb.debian.org/debian/dists/trixie/main/Contents-all.gz"}
   # Cloudflare.
   - {name: cloudflare-down, group: cloudflare, kind: http_parallel, url: "https://speed.cloudflare.com/__down?bytes=20971520"}
   - {name: cloudflare-up, group: cloudflare, kind: upload, url: "https://speed.cloudflare.com/__up", size: 20MiB}

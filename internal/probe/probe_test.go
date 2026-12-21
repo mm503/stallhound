@@ -459,7 +459,7 @@ func TestValidateChecksTheWholeRange(t *testing.T) {
 		"  - {name: fits, kind: http_parallel, url: \""+srv.URL+"\", range: 1536KiB, families: [ipv4]}\n")
 	var un *ErrUnsuitable
 	err := e.Validate(context.Background(), e.Cfg.Target("short"), "ipv4")
-	if !errors.As(err, &un) || !strings.Contains(err.Error(), "1572864 bytes") {
+	if !errors.As(err, &un) || !strings.Contains(err.Error(), "1.6 MB") {
 		t.Errorf("object shorter than the range: err = %v; want unsuitable, naming its size", err)
 	}
 	if err := e.Validate(context.Background(), e.Cfg.Target("fits"), "ipv4"); err != nil {
@@ -539,5 +539,70 @@ func TestNDTNetwork(t *testing.T) {
 		if family != tc.family || netw != tc.netw {
 			t.Errorf("families %v, ipv6 %v: %s over %s; want %s over %s", tc.fams, tc.ipv6, family, netw, tc.family, tc.netw)
 		}
+	}
+}
+
+// Waiting for the server's answer is not a stall, and not part of the
+// upload's speed: by then everything has been sent. Over TLS the closing
+// alert is written after the answer, so it must not read as the upload
+// growing again.
+func TestUploadDoesNotCountTheWaitForTheAnswer(t *testing.T) {
+	slow := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		io.Copy(io.Discard, r.Body)
+		time.Sleep(1500 * time.Millisecond)
+	})
+	srv := httptest.NewServer(slow)
+	defer srv.Close()
+	e := testEnv(t, "  - {name: up, kind: upload, url: \""+srv.URL+"\", size: 20MiB, families: [ipv4]}\n")
+	c := e.RunUpload(context.Background(), e.Cfg.Target("up"), "ipv4").Conns[0]
+	if !c.Complete || c.Bytes != 20<<20 {
+		t.Fatalf("upload did not finish: %+v", c)
+	}
+	if c.LongestStallMs != 0 || c.Stalls != 0 {
+		t.Errorf("the wait for the answer reads as a stall of %.0f ms", c.LongestStallMs)
+	}
+	if c.GoodputMbps < 200 { // 111 Mbps with the wait counted in
+		t.Errorf("goodput %.0f Mbps counts the wait for the answer", c.GoodputMbps)
+	}
+}
+
+// A server that stops reading holds the upload back: that is a stall, and
+// an upload cut off at its deadline reports what was sent, in plain words.
+func TestUploadThatStandsStillIsAStall(t *testing.T) {
+	release := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		io.CopyN(io.Discard, r.Body, 1<<20)
+		<-release
+	}))
+	defer srv.Close()
+	defer close(release)
+	e := testEnv(t, "  - {name: up, kind: upload, url: \""+srv.URL+"\", size: 60MiB, timeout: 3s, families: [ipv4]}\n")
+	c := e.RunUpload(context.Background(), e.Cfg.Target("up"), "ipv4").Conns[0]
+	if c.Complete || c.Class != record.ClassStalled || c.LongestStallMs < 2000 {
+		t.Errorf("complete %v, class %s, longest stall %.0f ms; want it stalled", c.Complete, c.Class, c.LongestStallMs)
+	}
+	if !strings.HasPrefix(c.Err, "incomplete after 3s: ") || !strings.HasSuffix(c.Err, " of 62.9 MB") {
+		t.Errorf("err = %q; want how much was sent", c.Err)
+	}
+}
+
+// A bad upload is followed up by repeating it, and the repeats are judged
+// against the run's fastest upload, since each has no siblings.
+func TestUploadFollowUp(t *testing.T) {
+	var posts atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		posts.Add(1)
+		io.Copy(io.Discard, r.Body)
+	}))
+	defer srv.Close()
+	e := testEnv(t, "  - {name: up, group: g, kind: upload, url: \""+srv.URL+"\", size: 1MiB, families: [ipv4]}\n")
+	e.UpBaseline = &record.Baseline{Target: "up", Family: "ipv6", Mbps: 1e9} // nothing on loopback comes near it
+	bad := &record.Conn{Batch: "b-1", Target: "up", Group: "g", Family: "ipv4", Remote: srv.Listener.Addr().String(), Local: "127.0.0.1:47555"}
+	rs, bs := e.FollowUps(context.Background(), FollowUpSpec{Target: e.Cfg.Target("up"), Conn: bad})
+	if len(rs) != 1 || len(bs) != 1 || rs[0].Kind != record.RetestRepeat || posts.Load() != 2 {
+		t.Fatalf("re-tests %+v, %d posts; want the upload repeated twice", rs, posts.Load())
+	}
+	if rs[0].Total != 2 || rs[0].Bad != 2 {
+		t.Errorf("%d of %d bad; want both to crawl beside the baseline", rs[0].Bad, rs[0].Total)
 	}
 }

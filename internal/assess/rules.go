@@ -2,6 +2,7 @@ package assess
 
 import (
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 
@@ -65,6 +66,13 @@ func share(bad, total int) float64 {
 }
 
 func pct(v float64) string { return fmt.Sprintf("%.1f%%", 100*v) }
+
+func famName(f string) string {
+	if f == "ipv6" {
+		return "IPv6"
+	}
+	return "IPv4"
+}
 
 // groupLabel names a target group in evidence text.
 func groupLabel(group string) string {
@@ -252,7 +260,21 @@ func (s *state) diagnose(group string) Verdict {
 	sort.Strings(cleanGroups)
 	everyGroupBad := len(gs) >= 2 && len(badGroups) == len(gs)
 	_, myBad, myTotal := s.groupShare(group)
-	mineShare := fmt.Sprintf("%s of %d connections to %s were stalled, crawling, lossy or failed", pct(share(myBad, myTotal)), myTotal, groupLabel(group))
+	// The count is over the targets that had bad connections, as the final
+	// screen gives it: a clean target beside them would only dilute it.
+	var hit []string
+	for _, b := range mine {
+		if b.bad > 0 && !slices.Contains(hit, b.target) {
+			hit = append(hit, b.target)
+		}
+	}
+	hitTotal := sum(mine, func(b *batchSum) int {
+		if slices.Contains(hit, b.target) {
+			return b.total
+		}
+		return 0
+	})
+	mineShare := fmt.Sprintf("%d of %d connections to %s (%s) were stalled, crawling, lossy or failed", myBad, hitTotal, groupLabel(group), strings.Join(hit, ", "))
 	if n := sum(mine, func(b *batchSum) int { return b.setupFail }); n > 0 {
 		mineShare += fmt.Sprintf("; %d of them failed while the test was being prepared, before any measured connection opened", n)
 	}
@@ -311,8 +333,35 @@ func (s *state) diagnose(group string) Verdict {
 		}
 	}
 
-	// Pattern 9: failures only over IPv6.
-	if allOf(mineBad, func(b *batchSum) bool { return b.family == "ipv6" }) {
+	// Pattern 9: failures only over IPv6. A broken IPv6 setup shows on
+	// every server and on most connections; one server that is bad while
+	// others are fine over IPv6, or a few connections of many, is not that.
+	onlyV6 := allOf(mineBad, func(b *batchSum) bool { return b.family == "ipv6" })
+	var cleanV6 []string // other targets that were fine over IPv6
+	v6Bad, v6Total := 0, 0
+	if onlyV6 {
+		mineShare += ", all over IPv6"
+		badV6 := map[string]bool{}
+		for _, b := range all {
+			if b.family == "ipv6" && b.isBad() {
+				badV6[b.target] = true
+			}
+		}
+		for _, b := range all {
+			switch {
+			case b.family != "ipv6":
+			case badV6[b.target]:
+				v6Bad += b.bad
+				v6Total += b.total
+			case !slices.Contains(cleanV6, b.target):
+				cleanV6 = append(cleanV6, b.target)
+			}
+		}
+		if len(cleanV6) > 0 {
+			mineShare += "; IPv6 to " + strings.Join(cleanV6, ", ") + " was clean"
+		}
+	}
+	if onlyV6 && len(cleanV6) == 0 && 2*v6Bad >= v6Total {
 		var v4Bad, v4Total, v4Batches int
 		for _, g := range gs {
 			v4Bad += g.v4Bad
@@ -320,7 +369,7 @@ func (s *state) diagnose(group string) Verdict {
 			v4Batches += g.v4Batches
 		}
 		if v4Batches >= 1 && share(v4Bad, v4Total) <= cleanShare {
-			return verdict(9, SegIPv6, High, mineShare+", all over IPv6",
+			return verdict(9, SegIPv6, High, mineShare,
 				fmt.Sprintf("IPv4 batches were clean: %s bad of %d connections", pct(share(v4Bad, v4Total)), v4Total))
 		}
 	}
@@ -328,6 +377,53 @@ func (s *state) diagnose(group string) Verdict {
 	// Follow-up findings count for this group only when they are about one
 	// of its targets that had a bad batch.
 	tied := s.tied(group)
+
+	// sameBad of sameTotal connections were bad in the re-tests to the same
+	// server: a fault that shows there again is no accident of one batch.
+	sameBad, sameTotal := 0, 0
+	// after is what the rest of the run showed about a fault first seen in
+	// one batch: re-tests on the same path that came back clean make it
+	// less sure, and a target that later refused requests was limiting
+	// this address.
+	pathBad, pathTotal, upTotal := 0, 0, 0
+	for _, r := range s.retests {
+		if r.Group != group || !tied(r.Target, r.Source) {
+			continue
+		}
+		switch r.Kind {
+		case record.RetestEdgePin, record.RetestFixedPort:
+			sameBad += r.Bad
+			sameTotal += r.Total
+			pathBad += r.Bad
+			pathTotal += r.Total
+		case record.RetestOtherEdges:
+			pathBad += r.Bad
+			pathTotal += r.Total
+		case record.RetestRepeat:
+			pathBad += r.Bad
+			upTotal += r.Total
+		}
+	}
+	after := func(conf string) (string, []string) {
+		var ev []string
+		if pathBad == 0 && (pathTotal >= cleanRetestMin || upTotal >= cleanUploadMin) {
+			conf = raise(conf, -1)
+			n, what := pathTotal, "connections"
+			if n == 0 {
+				n, what = upTotal, "uploads"
+			}
+			ev = append(ev, fmt.Sprintf("the re-tests did not show it again: 0 of %d %s bad", n, what))
+		}
+		for _, r := range s.refused {
+			for _, b := range mineBad {
+				if b.target == r.Target {
+					ev = append(ev, fmt.Sprintf("%s answered HTTP %d later in this run: it was limiting requests from your address, so its trouble may be that limit and not the path", r.Target, r.Code))
+					break
+				}
+			}
+		}
+		return conf, ev
+	}
 
 	// Pattern 8: stall at the first full-size segment, large DF pings fail.
 	small, okS := s.icmpLoss(56)
@@ -374,17 +470,30 @@ func (s *state) diagnose(group string) Verdict {
 			dBatches += g.downB
 		}
 		if lossy := sum(mineBad, func(b *batchSum) int { return b.uploadLossy }); lossy > 0 && dBatches >= 1 && share(dBad, dTotal) <= cleanShare {
-			return verdict(10, SegUpstream, Medium,
-				fmt.Sprintf("%d uploads retransmitted more than %s of their bytes", lossy, pct(s.th.UploadRetransRatio)),
-				fmt.Sprintf("downloads were clean: %s bad of %d connections", pct(share(dBad, dTotal)), dTotal))
+			who, their := "1 upload", "its"
+			if lossy > 1 {
+				who, their = fmt.Sprintf("%d uploads", lossy), "their"
+			}
+			conf, more := after(Medium)
+			return verdict(10, SegUpstream, conf, append([]string{
+				fmt.Sprintf("%s retransmitted more than %s of %s bytes", who, pct(s.th.UploadRetransRatio), their),
+				fmt.Sprintf("downloads were clean: %s bad of %d connections", pct(share(dBad, dTotal)), dTotal)}, more...)...)
 		}
 	}
 
 	// Pattern 12: new connections fail while established flows stay healthy.
 	// It takes measured connections that failed to open, next to ones that
 	// opened and were healthy: a batch that could not be prepared shows
-	// neither.
-	estOK := sum(mine, func(b *batchSum) int { return b.estOK })
+	// neither. Only the streams that failed count: connections that opened
+	// to another target, or over the other IP family, took another path.
+	estOK := sum(mine, func(b *batchSum) int {
+		if slices.ContainsFunc(mineBad, func(m *batchSum) bool {
+			return m.target == b.target && m.family == b.family && m.direction == b.direction
+		}) {
+			return b.estOK
+		}
+		return 0
+	})
 	if cf := sum(mineBad, func(b *batchSum) int { return b.connectFail }); cf > 0 && cf*2 >= badConns && estOK > 0 {
 		cBad, cTotal := 0, 0
 		for _, c := range s.connects {
@@ -445,34 +554,6 @@ func (s *state) diagnose(group string) Verdict {
 	if apart.badN > 0 {
 		meanOOO = apart.bad / float64(apart.badN)
 	}
-	// after is what the rest of the run showed about a fault first seen in
-	// one batch: re-tests on the same path that came back clean make it
-	// less sure, and a target that later refused requests was limiting
-	// this address.
-	after := func(conf string) (string, []string) {
-		var ev []string
-		bad, total := 0, 0
-		for _, r := range s.retests {
-			if r.Group == group && tied(r.Target, r.Source) && (r.Kind == record.RetestEdgePin || r.Kind == record.RetestOtherEdges || r.Kind == record.RetestFixedPort) {
-				bad += r.Bad
-				total += r.Total
-			}
-		}
-		if bad == 0 && total >= cleanRetestMin {
-			conf = raise(conf, -1)
-			ev = append(ev, fmt.Sprintf("the re-tests did not show it again: 0 of %d connections bad", total))
-		}
-		for _, r := range s.refused {
-			for _, b := range mineBad {
-				if b.target == r.Target {
-					ev = append(ev, fmt.Sprintf("%s answered HTTP %d later in this run: it was limiting requests from your address, so its trouble may be that limit and not the path", r.Target, r.Code))
-					break
-				}
-			}
-		}
-		return conf, ev
-	}
-
 	// Pattern 6: the sender went idle; nothing was lost or reordered.
 	if idle := sum(mineBad, func(b *batchSum) int { return b.senderIdle }); badConns > 0 && idle*2 >= badConns {
 		edges := map[string]*[2]int{}
@@ -524,13 +605,31 @@ func (s *state) diagnose(group string) Verdict {
 
 	// Pattern 1: a minority of connections to some CDNs, high out-of-order
 	// ratio, clean controls, clean ICMP.
-	if !everyGroupBad && meanOOO > s.th.OOORatio && apart.badN >= shared.badN && (!okS || small <= 0.01) {
+	// Where the ratio does not set the bad connections apart, a re-test to the
+	// same server that was bad again does, but less surely.
+	singled := meanOOO > s.th.OOORatio && apart.badN >= shared.badN
+	repeated := !singled && sameBad > 0 && shared.badN > 0 && shared.bad/float64(shared.badN) > s.th.OOORatio && len(cleanControls) > 0
+	sharedLine := ""
+	if shared.badN > 0 && shared.okN > 0 {
+		sharedLine = fmt.Sprintf("the bad connections' out-of-order ratio of %s does not single them out: the healthy connections beside them averaged %s",
+			pct(shared.bad/float64(shared.badN)), pct(shared.ok/float64(shared.okN)))
+	}
+	if !everyGroupBad && (singled || repeated) && (!okS || small <= 0.01) {
 		line := fmt.Sprintf("the bad connections averaged an out-of-order ratio of %s", pct(meanOOO))
 		if apart.okN > 0 {
 			line += fmt.Sprintf(", against %s for the healthy connections beside them", pct(apart.ok/float64(apart.okN)))
 		}
-		ev := []string{mineShare, line}
+		ev := []string{mineShare}
 		conf := Medium
+		if singled {
+			ev = append(ev, line)
+		} else {
+			conf = Low
+			if sharedLine != "" {
+				ev = append(ev, sharedLine)
+			}
+			ev = append(ev, fmt.Sprintf("a re-test to the same place showed it again: %d of %d connections bad", sameBad, sameTotal))
+		}
 		switch {
 		case len(cleanControls) > 0:
 			ev = append(ev, "the control targets on other networks were clean in the same run")
@@ -619,9 +718,11 @@ func (s *state) diagnose(group string) Verdict {
 	}
 
 	ev := []string{mineShare}
-	if shared.badN > 0 && shared.okN > 0 {
-		ev = append(ev, fmt.Sprintf("the bad connections' out-of-order ratio of %s does not single them out: the healthy connections beside them averaged %s",
-			pct(shared.bad/float64(shared.badN)), pct(shared.ok/float64(shared.okN))))
+	for _, b := range mineBad {
+		ev = append(ev, b.slowUploads...)
+	}
+	if sharedLine != "" {
+		ev = append(ev, sharedLine)
 	}
 	ev = append(ev, "the evidence so far does not match a catalogued pattern")
 	_, more := after(Low)

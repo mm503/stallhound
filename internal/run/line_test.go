@@ -85,3 +85,34 @@ func TestLineEstimateSkipsRefusedRetestsAndUploads(t *testing.T) {
 		t.Error("an upload or a re-test was judged against the download estimate")
 	}
 }
+
+func upload(t *testing.T, fam string, mbps float64) *probe.Batch {
+	t.Helper()
+	b := &probe.Batch{Target: &config.Target{Name: "up", Kind: config.KindUpload}, Family: fam, TotalMbps: mbps}
+	b.Conns = []*record.Conn{{Target: "up", Family: fam, Direction: "upload", GoodputMbps: mbps, Complete: true}}
+	b.Stats = classify.Batch(b.Conns, testClassify(t))
+	return b
+}
+
+// An upload has no siblings, so it is judged against the run's fastest
+// other upload: 3.2 Mbps over IPv6 beside 612 over IPv4 is not healthy.
+func TestUploadsAreComparedWithEachOther(t *testing.T) {
+	v4, v6 := upload(t, "ipv4", 612), upload(t, "ipv6", 3.2)
+	retest, refused := upload(t, "ipv4", 9000), upload(t, "ipv4", 9000)
+	retest.Conns[0].Retest = record.RetestRepeat
+	refused.Refused = 429
+	best, crawling := compareUploads([]*probe.Batch{v4, v6, retest, refused}, testClassify(t))
+	if v4.Conns[0].Class != record.ClassOK || v6.Conns[0].Class != record.ClassCrawl {
+		t.Errorf("classes %s, %s; want ok, crawl", v4.Conns[0].Class, v6.Conns[0].Class)
+	}
+	if b := v6.Conns[0].Baseline; b == nil || b.Mbps != 612 || b.Family != "ipv4" {
+		t.Errorf("baseline = %+v; want the IPv4 upload", b)
+	}
+	if best == nil || best.Mbps != 612 || len(crawling) != 1 || crawling[0] != v6 {
+		t.Errorf("best = %+v, crawling = %v", best, crawling)
+	}
+	one := upload(t, "ipv4", 3)
+	if compareUploads([]*probe.Batch{one}, testClassify(t)); one.Conns[0].Class != record.ClassOK || one.Conns[0].Baseline != nil {
+		t.Errorf("a single upload was judged against itself: %+v", one.Conns[0])
+	}
+}

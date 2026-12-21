@@ -364,7 +364,7 @@ func affectedControls() assess.Run {
 func TestAffectedControlsAreNotCalledMissing(t *testing.T) {
 	v := expect(t, assess.Assess(affectedControls(), th), 1, assess.SegISPOrInterconnect, assess.Low)
 	ev := strings.Join(v.Evidence, "\n")
-	if !strings.Contains(ev, "100.0% of 16 connections to the independent test servers were") {
+	if !strings.Contains(ev, "16 of 16 connections to the independent test servers (leaseweb-dal, clouvider-dal) were") {
 		t.Errorf("evidence does not name the affected servers in plain words: %v", v.Evidence)
 	}
 	if strings.Contains(ev, "no control targets reported") {
@@ -799,8 +799,102 @@ func TestWrongAnswerIsNamedInTheEvidence(t *testing.T) {
 	if len(res.Verdicts) != 1 {
 		t.Fatalf("verdicts = %+v, want one", res.Verdicts)
 	}
-	want := "25.0% of 8 connections to fastly were stalled, crawling, lossy or failed; 2 of them got an answer that was not the data asked for, which is the server's doing and not the path's"
+	want := "2 of 8 connections to fastly (ghcr-blob) were stalled, crawling, lossy or failed; 2 of them got an answer that was not the data asked for, which is the server's doing and not the path's"
 	if ev := strings.Join(res.Verdicts[0].Evidence, "\n"); !strings.Contains(ev, want) {
 		t.Errorf("want %q in %v", want, res.Verdicts[0].Evidence)
+	}
+}
+
+// oneSlowOverIPv6 is a run where one of eight connections to one server
+// over IPv6 did not finish, while other servers over IPv6 were clean.
+func oneSlowOverIPv6(others bool) assess.Run {
+	slow, ok := sim.Flow{Mbps: 11, OOO: 0.036, Incomplete: true}, sim.Flow{Mbps: 17.5, OOO: 0.02}
+	rs := []round{
+		{"clouvider-dal", config.ControlGroup, "ipv4", "2.56.188.136", 0, sim.Flows(8, 0, sim.OK)},
+		{"clouvider-dal", config.ControlGroup, "ipv6", "2001:db8::2", 0, mix(8, 1, slow, ok)},
+	}
+	if others {
+		rs = append(rs, round{"leaseweb-dal", config.ControlGroup, "ipv6", "2001:db8::1", 0, sim.Flows(8, 0, sim.OK)})
+	}
+	return rounds(3, rs...)
+}
+
+// IPv6 that works to other servers, or for most connections to this one, is
+// not a broken IPv6 setup.
+func TestIPv6FaultNeedsIPv6ToFail(t *testing.T) {
+	for _, others := range []bool{true, false} {
+		for _, v := range assess.Assess(oneSlowOverIPv6(others), th).Verdicts {
+			if v.Pattern == 9 {
+				t.Errorf("other IPv6 targets %v: blamed IPv6 for one connection in eight: %+v", others, v)
+			}
+		}
+	}
+	// Every connection to one server fails over IPv6, but another works.
+	dead := sim.Flow{ErrKind: record.ErrConnect}
+	r := rounds(1,
+		round{"ghcr-blob", "fastly", "ipv6", "2606:50c0:8001::154", 0, sim.Flows(8, 8, dead)},
+		round{"ghcr-blob", "fastly", "ipv4", "185.199.109.154", 0, sim.Flows(8, 0, sim.OK)},
+		round{"leaseweb-dal", config.ControlGroup, "ipv6", "2001:db8::1", 0, sim.Flows(8, 0, sim.OK)})
+	for _, v := range assess.Assess(r, th).Verdicts {
+		if v.Pattern == 9 {
+			t.Errorf("blamed the local IPv6 while another server was fine over it: %+v", v)
+		}
+	}
+}
+
+// A fault that a re-test on the same path shows again is a path fault even
+// when the healthy connections reordered as much, but not a sure one.
+func TestRepeatedFaultWithSharedReordering(t *testing.T) {
+	r := oneStall()
+	r.Retests = []record.Retest{{Kind: record.RetestEdgePin, Target: "cloudflare-down", Group: "cloudflare", Edge: "172.66.0.218", Total: 8, Bad: 2}}
+	r.Refused = []assess.Refusal{{Target: "cloudflare-down", Code: 429}}
+	v := expect(t, assess.Assess(r, th), 1, assess.SegISPOrInterconnect, assess.Low)
+	ev := strings.Join(v.Evidence, "\n")
+	for _, want := range []string{"does not single them out", "a re-test to the same place showed it again: 2 of 8 connections bad", "cloudflare-down answered HTTP 429"} {
+		if !strings.Contains(ev, want) {
+			t.Errorf("want %q in %v", want, v.Evidence)
+		}
+	}
+	// Without clean test servers nothing says that the path is at fault.
+	r.Batches = r.Batches[:2]
+	expect(t, assess.Assess(r, th), 0, assess.SegUnknown, assess.Low)
+}
+
+// The count of bad connections is over the targets that had some, the same
+// count the final screen gives them.
+func TestBadShareCountsTheAffectedTargets(t *testing.T) {
+	r := oneStall()
+	r.Batches = append(r.Batches, rounds(1, round{"cloudflare-up", "cloudflare", "ipv4", "172.66.0.218", 0, []sim.Flow{{Mbps: 172, Upload: true}}}).Batches...)
+	v := expect(t, assess.Assess(r, th), 0, assess.SegUnknown, assess.Low)
+	if want := "1 of 8 connections to cloudflare (cloudflare-down) were stalled, crawling, lossy or failed"; v.Evidence[0] != want {
+		t.Errorf("evidence = %q, want %q", v.Evidence[0], want)
+	}
+}
+
+// An upload that crawled beside another one says what it is compared with;
+// repeats that were fine make an upload fault less sure.
+func TestUploadEvidence(t *testing.T) {
+	r := rounds(1, control,
+		round{"cloudflare-up", "cloudflare", "ipv4", "172.66.0.218", 0, []sim.Flow{{Mbps: 612, Upload: true}}},
+		round{"cloudflare-up", "cloudflare", "ipv6", "2001:db8::4", 0, []sim.Flow{{Mbps: 3.2, Upload: true, Incomplete: true}}},
+		round{"leaseweb-dal", config.ControlGroup, "ipv6", "2001:db8::1", 0, sim.Flows(8, 0, sim.OK)})
+	up := r.Batches[2].Conns
+	up[0].Baseline = &record.Baseline{Target: "cloudflare-up", Family: "ipv4", Mbps: 612}
+	classify.Batch(up, th)
+	v := expect(t, assess.Assess(r, th), 0, assess.SegUnknown, assess.Low)
+	want := "the upload to cloudflare-up over IPv6 ran at 3.2 Mbps, while the fastest other upload of the run got 612 Mbps (cloudflare-up over IPv4)"
+	if ev := strings.Join(v.Evidence, "\n"); !strings.Contains(ev, want) {
+		t.Errorf("want %q in %v", want, v.Evidence)
+	}
+
+	lossy := rounds(1, control, round{"cloudflare-up", "cloudflare", "ipv4", "172.66.0.218", 0, []sim.Flow{{Mbps: 83, Upload: true, Loss: 0.04, Incomplete: true}}})
+	v = expect(t, assess.Assess(lossy, th), 10, assess.SegUpstream, assess.Medium)
+	if want := "1 upload retransmitted more than 1.0% of its bytes"; !strings.Contains(strings.Join(v.Evidence, "\n"), want) {
+		t.Errorf("want %q in %v", want, v.Evidence)
+	}
+	lossy.Retests = []record.Retest{{Kind: record.RetestRepeat, Target: "cloudflare-up", Group: "cloudflare", Total: 2}}
+	v = expect(t, assess.Assess(lossy, th), 10, assess.SegUpstream, assess.Low)
+	if want := "the re-tests did not show it again: 0 of 2 uploads bad"; !strings.Contains(strings.Join(v.Evidence, "\n"), want) {
+		t.Errorf("want %q in %v", want, v.Evidence)
 	}
 }

@@ -88,6 +88,9 @@ rules and thresholds.
 - **A batch cut short by Ctrl-C is dropped, never assessed.** So is a batch
   a target refused with HTTP 429 or 403: it is shown but not assessed or
   followed up, and the target is skipped for the rest of the run.
+- **An upload has no siblings.** It is one connection, so `compareUploads` in
+  `internal/run` sets `Conn.Baseline` to the run's fastest other upload and
+  `classify.Batch` compares with that. Without it every speed looks healthy.
 - **Streams are per target.** Repeat counting is keyed by target, direction
   and family, so a clean target cannot mask a bad one.
 - **Re-test connections do not count toward the verdict** (`Conn.Retest`

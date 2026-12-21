@@ -635,3 +635,101 @@ func TestSuspectsPreferBadConnections(t *testing.T) {
 		t.Errorf("b is re-tested on %+v; want its slowest reset connection", c)
 	}
 }
+
+// A connection without IPv6 is one fact, told once: not a note per target.
+func TestMissingFamilyIsToldOnce(t *testing.T) {
+	r, p := runner(t, server(t, false), server(t, false))
+	r.Cfg.Classify.StallSeconds = 3600
+	for _, d := range p.Downloads {
+		d.Families = []string{"ipv4", "ipv6"} // the servers are on 127.0.0.1 only
+	}
+	rep := r.Run(context.Background(), p)
+	var about []string
+	for _, n := range rep.Notes {
+		if strings.Contains(n, "IPv6") {
+			about = append(about, n)
+		}
+	}
+	if len(about) != 1 || !strings.Contains(about[0], "this connection has no IPv6, so only IPv4 is tested") {
+		t.Errorf("notes about IPv6 = %q; want one for the whole connection", about)
+	}
+	if rep.NoFamily != "ipv6" || len(rep.Batches) != 2 {
+		t.Errorf("missing family %q, %d batches; want ipv6 and the two IPv4 batches", rep.NoFamily, len(rep.Batches))
+	}
+}
+
+// A refusal takes the whole target out of the run, and the reason says so:
+// it does not name one family and drop the other without a word.
+func TestPreflightRefusalNamesTheWholeTarget(t *testing.T) {
+	no := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "slow down", http.StatusTooManyRequests)
+	}))
+	t.Cleanup(no.Close)
+	r, p := runner(t, no, server(t, false))
+	r.Cfg.Classify.StallSeconds = 3600
+	p.Downloads[0].Families = []string{"ipv4", "ipv6"}
+	rep := r.Run(context.Background(), p)
+	var got []string
+	for _, s := range rep.Skipped {
+		if strings.HasPrefix(s.What, "cdn") {
+			got = append(got, s.What)
+		}
+	}
+	if len(got) != 1 || got[0] != "cdn" {
+		t.Errorf("skipped = %q; want the target named once, with no family", got)
+	}
+}
+
+// One reason that holds for both families is given once.
+func TestSameSkipReasonIsToldOnce(t *testing.T) {
+	missing := httptest.NewServer(http.NotFoundHandler())
+	t.Cleanup(missing.Close)
+	r, p := runner(t, missing, server(t, false))
+	r.Cfg.Classify.StallSeconds = 3600
+	// The same family twice stands in for two: loopback has no second one
+	// everywhere.
+	p.Downloads[0].Families = []string{"ipv4", "ipv4"}
+	rep := r.Run(context.Background(), p)
+	n := 0
+	for _, s := range rep.Skipped {
+		if strings.HasPrefix(s.What, "cdn") {
+			n++
+			if s.What != "cdn" || !strings.Contains(s.Why, "404") {
+				t.Errorf("skip = %+v; want cdn with its 404", s)
+			}
+		}
+	}
+	if n != 1 {
+		t.Errorf("%d skips for one reason; want 1", n)
+	}
+}
+
+// --repeat repeats uploads too, spaced like downloads: otherwise an upload
+// fault could never show twice in one stream.
+func TestUploadsAreRepeated(t *testing.T) {
+	var posts atomic.Int32
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		io.Copy(io.Discard, r.Body)
+		posts.Add(1)
+	}))
+	t.Cleanup(up.Close)
+	r, p := runner(t, server(t, false), server(t, false))
+	r.Cfg.Classify.StallSeconds, r.Cfg.Classify.CrawlFraction = 3600, 1e-9
+	r.Opts.Repeat, r.Opts.Every = 3, 300*time.Millisecond
+	p.Uploads = []*config.Target{{Name: "up", Group: "cdn", Kind: config.KindUpload, URL: up.URL, Size: 1 << 20,
+		Timeout: config.Duration(5 * time.Second), Families: []string{"ipv4"}}}
+	rep := r.Run(context.Background(), p)
+	if n := posts.Load(); n != 3 {
+		t.Errorf("%d uploads with --repeat 3", n)
+	}
+	var last time.Time
+	for _, b := range rep.Batches {
+		if b.Target.Name != "up" {
+			continue
+		}
+		if gap := b.Start.Sub(last); !last.IsZero() && gap < 290*time.Millisecond {
+			t.Errorf("uploads %s apart; want at least --every", gap)
+		}
+		last = b.Start
+	}
+}

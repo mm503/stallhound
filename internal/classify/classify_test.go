@@ -69,3 +69,24 @@ func TestSetupFailureIsFailed(t *testing.T) {
 		}
 	}
 }
+
+// A batch of one has no siblings to be slower than. With a baseline it is
+// judged against that instead.
+func TestBaselineStandsInForSiblings(t *testing.T) {
+	th := config.Default().Classify
+	for _, tc := range []struct {
+		mbps float64
+		base *record.Baseline
+		want string
+	}{
+		{3.2, nil, record.ClassOK},
+		{3.2, &record.Baseline{Mbps: 612}, record.ClassCrawl},
+		{127, &record.Baseline{Mbps: 538}, record.ClassSlow},
+		{547, &record.Baseline{Mbps: 674}, record.ClassOK},
+	} {
+		c := &record.Conn{Direction: "upload", GoodputMbps: tc.mbps, Complete: true, Baseline: tc.base}
+		if Batch([]*record.Conn{c}, th); c.Class != tc.want {
+			t.Errorf("%v against %+v: %s, want %s", tc.mbps, tc.base, c.Class, tc.want)
+		}
+	}
+}

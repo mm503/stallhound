@@ -194,7 +194,7 @@ func (e *Env) RunFlow(ctx context.Context, s FlowSpec) *FlowResult {
 			case s.HoldFor && ctx.Err() != nil:
 				rec.Complete = true
 			case ctx.Err() != nil:
-				rec.ErrKind, rec.Err = record.ErrTimeout, fmt.Sprintf("incomplete after %s: %d of %d bytes", s.Timeout, bodyBytes, resp.ContentLength)
+				rec.ErrKind, rec.Err = record.ErrTimeout, fmt.Sprintf("incomplete after %s: %.1f of %s", s.Timeout, float64(bodyBytes)/1e6, megabytes(resp.ContentLength))
 			default:
 				rec.ErrKind, rec.Err = record.ErrReset, err.Error()
 			}
@@ -252,13 +252,31 @@ func (e *Env) RunFlow(ctx context.Context, s FlowSpec) *FlowResult {
 		}
 	}
 	rec.Bytes = bodyBytes
-	res.XferStart, res.End = xferStart, end
 	if s.Upload > 0 {
+		kernel := len(res.Series) > 0 && tcpinfo.KernelUpload(&res.Series[len(res.Series)-1])
 		rec.Bytes = min(zr.n.Load(), s.Upload)
-		if _, ok := lastField(res.Series, tcpinfo.BytesAcked); ok {
+		switch {
+		case rec.Complete:
+			rec.Bytes = s.Upload // the server answered that it has them
+			if i := tcpinfo.Delivered(res.Series, true); kernel && i > 0 {
+				// The rest of the series is the wait for that answer: not
+				// the upload standing still, nor time it took.
+				sent := tcpinfo.Derive(res.Series[:i+1], true)
+				m.Stalls, m.LongestStallMs = sent.Stalls, sent.LongestStallMs
+				m.MedianMbps, m.Min1sMbps = sent.MedianMbps, sent.Min1sMbps
+				at := conn.DialStart.Add(time.Duration(res.Series[i].TMs * float64(time.Millisecond)))
+				if at.After(xferStart) && at.Before(end) {
+					end = at
+				}
+			}
+		case kernel:
 			rec.Bytes = min(int64(m.ProgressBytes), s.Upload)
 		}
+		if rec.ErrKind == record.ErrTimeout {
+			rec.Err = fmt.Sprintf("incomplete after %s: %.1f of %s", s.Timeout, float64(rec.Bytes)/1e6, megabytes(s.Upload))
+		}
 	}
+	res.XferStart, res.End = xferStart, end
 	if d := end.Sub(xferStart).Seconds(); d > 0 {
 		rec.GoodputMbps = float64(rec.Bytes) * 8 / max(d, 0.001) / 1e6
 	}
@@ -277,13 +295,6 @@ func (e *Env) RunFlow(ctx context.Context, s FlowSpec) *FlowResult {
 	}
 	e.Budget.Add(int64(conn.rx.Load() + conn.tx.Load()))
 	return res
-}
-
-func lastField(series []tcpinfo.Sample, f tcpinfo.Field) (uint64, bool) {
-	if len(series) == 0 {
-		return 0, false
-	}
-	return series[len(series)-1].Get(f)
 }
 
 // expectedBody is how many bytes a bounded download's response has to carry,

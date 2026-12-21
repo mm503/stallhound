@@ -1,6 +1,7 @@
 package assess
 
 import (
+	"fmt"
 	"sort"
 	"time"
 
@@ -27,6 +28,8 @@ const (
 	// Re-tests on the same path need this many connections, none of them
 	// bad, to say that a fault did not show again.
 	cleanRetestMin = 8
+	// An upload is one connection: this many clean repeats say the same.
+	cleanUploadMin = 2
 )
 
 type batchSum struct {
@@ -39,6 +42,7 @@ type batchSum struct {
 	oooBadN, oooOKN       int
 	senderIdle, zeroByte  int
 	mtuStall, uploadLossy int
+	slowUploads           []string // uploads that crawled beside another one, in words
 	connectFail, rttInfl  int
 	// setupFail counts batches that could not be prepared; estOK counts
 	// connections that opened and were not bad.
@@ -217,6 +221,11 @@ func (s *state) summarize(b Batch) batchSum {
 		}
 		if c.Direction == "upload" && classify.UploadLossy(c, s.th) {
 			sum.uploadLossy++
+		}
+		if b := c.Baseline; b != nil && c.Class == record.ClassCrawl {
+			sum.slowUploads = append(sum.slowUploads, fmt.Sprintf(
+				"the upload to %s over %s ran at %.1f Mbps, while the fastest other upload of the run got %.0f Mbps (%s over %s)",
+				c.Target, famName(c.Family), c.GoodputMbps, b.Mbps, b.Target, famName(b.Family)))
 		}
 		if c.ErrKind == record.ErrConnect {
 			sum.connectFail++

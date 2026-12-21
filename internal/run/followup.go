@@ -43,7 +43,7 @@ type suspect struct {
 func suspects(batches []*probe.Batch) []*suspect {
 	by := map[string]*suspect{}
 	for _, b := range batches {
-		if b.Target.Kind != config.KindHTTPParallel || b.Refused != 0 {
+		if b.Target.Kind != config.KindHTTPParallel && b.Target.Kind != config.KindUpload || b.Refused != 0 {
 			continue
 		}
 		for _, c := range b.Conns {

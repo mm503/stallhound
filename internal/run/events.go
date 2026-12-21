@@ -60,22 +60,26 @@ type Report struct {
 	// of the run; 0 when neither is known.
 	LineMbps       float64
 	LineConfigured bool
-	Options        Options
-	Skipped        []Skipped
-	Notes          []string
-	Batches        []*probe.Batch
-	Pings          map[string]*PingSummary // by batch ID
-	Connects       []*record.Conn
-	Retests        []record.Retest
-	ServerPings    []assess.ServerPing // pings to the servers bad connections went to
-	Captures       []assess.Capture
-	Traces         []Trace
-	Result         assess.Result
-	Next           []string // commands that would settle the result
-	Bytes          int64    // bytes moved by probes
-	Elapsed        time.Duration
-	PcapPath       string // where --pcap saved the capture, when it did
-	Interrupted    bool   // the run was cut short
+	// NoFamily is the IP family ("ipv4" or "ipv6") this connection turned
+	// out not to have: no target could be reached over it. Empty otherwise.
+	NoFamily    string
+	Options     Options
+	Skipped     []Skipped
+	Notes       []string
+	Batches     []*probe.Batch
+	Pings       map[string]*PingSummary // by batch ID
+	Connects    []*record.Conn
+	Retests     []record.Retest
+	ServerPings []assess.ServerPing // pings to the servers bad connections went to
+	Captures    []assess.Capture
+	Traces      []Trace
+	Result      assess.Result
+	Next        []string // commands that would settle the result
+	WaitFor     string   // the target Next names, when it refused part of this run
+	Bytes       int64    // bytes moved by probes
+	Elapsed     time.Duration
+	PcapPath    string // where --pcap saved the capture, when it did
+	Interrupted bool   // the run was cut short
 	// Declined is why the run stopped at a question, in words that follow
 	// "Stopped": the person chose not to go on. Nothing was tested.
 	Declined string

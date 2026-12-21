@@ -343,6 +343,9 @@ func (e *Env) finish(ctx context.Context, b *Batch, results []*FlowResult, concu
 	}
 	for _, r := range results {
 		r.Rec.SelfLoad = self
+		if r.Rec.Direction == "upload" {
+			r.Rec.Baseline = e.UpBaseline
+		}
 		if ip, err := netip.ParseAddrPort(r.Rec.Remote); err == nil {
 			r.Rec.ASN = e.ASN.Lookup(ctx, ip.Addr().Unmap())
 		}
@@ -437,15 +440,31 @@ func (e *Env) RunLong(ctx context.Context, t *config.Target, family string) *Bat
 // RunUpload POSTs the target's size to an upload sink and records
 // sender-side statistics for the upstream direction.
 func (e *Env) RunUpload(ctx context.Context, t *config.Target, family string) *Batch {
+	return e.runUploads(ctx, t, family, BatchOpts{Flows: 1})
+}
+
+// runUploads runs o.Flows uploads one after another, to o.PinIP when set.
+func (e *Env) runUploads(ctx context.Context, t *config.Target, family string, o BatchOpts) *Batch {
 	p, err := e.prepare(ctx, t, family)
 	if err != nil {
-		return e.failedBatch(t, family, config.KindUpload, "", err)
+		return e.failedBatch(t, family, config.KindUpload, o.Retest, err)
+	}
+	ip := p.ips[0]
+	if o.PinIP.IsValid() {
+		ip = o.PinIP
 	}
 	b := &Batch{ID: e.NewBatchID(), Target: t, Family: family, Start: time.Now(),
 		Series: map[*record.Conn][]tcpinfo.Sample{}, Obs: p.obs}
-	r := e.RunFlow(ctx, FlowSpec{Probe: config.KindUpload, Batch: b.ID, Target: t, Family: family, URL: p.url,
-		Header: p.hdr, IP: p.ips[0], Timeout: t.Timeout.D(), Upload: int64(t.Size)})
-	return e.finish(ctx, b, []*FlowResult{r}, true)
+	var results []*FlowResult
+	for i := range o.Flows {
+		r := e.RunFlow(ctx, FlowSpec{Probe: config.KindUpload, Batch: b.ID, Target: t, Index: i, Family: family, URL: p.url,
+			Header: p.hdr, IP: ip, Timeout: t.Timeout.D(), Upload: int64(t.Size), Retest: o.Retest, TSOverlay: b.Start})
+		results = append(results, r)
+		if backOffStatus(r.Status) || ctx.Err() != nil {
+			break
+		}
+	}
+	return e.finish(ctx, b, results, o.Flows == 1)
 }
 
 // ErrUnsuitable means the target answered but cannot serve as a probe object.
@@ -549,7 +568,7 @@ func (e *Env) Validate(ctx context.Context, t *config.Target, family string) err
 	// One MiB is read here, but each connection of a batch asks for the whole
 	// configured range: the object has to be that long.
 	if total, ok := rangeTotal(resp.Header.Get("Content-Range")); ok && t.Kind == config.KindHTTPParallel && total < int64(t.Range) {
-		return &ErrUnsuitable{fmt.Sprintf("object too small: it has %d bytes, and each connection asks for the first %d", total, int64(t.Range))}
+		return &ErrUnsuitable{fmt.Sprintf("object too small: it has %s, and each connection asks for the first %s", megabytes(total), megabytes(int64(t.Range)))}
 	}
 	// Read only the first MiB: a bounded object sends all of itself.
 	n, err := io.Copy(io.Discard, io.LimitReader(resp.Body, 1<<20))
@@ -564,6 +583,9 @@ func (e *Env) Validate(ctx context.Context, t *config.Target, family string) err
 	}
 	return nil
 }
+
+// megabytes writes a byte count the way the final screen does.
+func megabytes(n int64) string { return fmt.Sprintf("%.1f MB", float64(n)/1e6) }
 
 // rangeTotal is the object's full length from a Content-Range header
 // ("bytes 0-1048575/52428800"); not ok when the header is absent or the

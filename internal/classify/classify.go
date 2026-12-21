@@ -92,7 +92,8 @@ type Stats struct {
 
 // Batch sets BatchMedianMbps and Class on every connection of a batch and
 // returns the batch statistics. The median is taken over connections that
-// got as far as transferring data.
+// got as far as transferring data. A connection with a Baseline is compared
+// with that instead: alone in its batch, it is its own median.
 func Batch(conns []*record.Conn, th config.Classify) Stats {
 	st := Stats{Shares: map[string]float64{}}
 	var rates []float64
@@ -123,7 +124,11 @@ func Batch(conns []*record.Conn, th config.Classify) Stats {
 	}
 	for _, c := range conns {
 		c.BatchMedianMbps = st.MedianMbps
-		c.Class = Class(c, st.MedianMbps, th)
+		beside := st.MedianMbps
+		if c.Baseline != nil {
+			beside = c.Baseline.Mbps
+		}
+		c.Class = Class(c, beside, th)
 		st.Shares[c.Class] += 1 / float64(len(conns))
 		if record.IsBad(c.Class) {
 			st.BadShare += 1 / float64(len(conns))

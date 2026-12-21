@@ -15,7 +15,7 @@ Verdict   Per-connection path fault (pattern 1)
 Where     ISP network or ISP-to-CDN interconnect
 How sure  medium
 Affected  fastly: debian-fastly (1 of 8 bad)
-Because   12.5% of 8 connections to fastly were stalled, crawling, lossy or failed
+Because   1 of 8 connections to fastly (debian-fastly) were stalled, crawling, lossy or failed
           the bad connections averaged an out-of-order ratio of 29.4%, against 0.1% for the healthy connections beside them
           the control targets on other networks were clean in the same run
           ICMP was clean: 0.0% loss at 56 bytes
