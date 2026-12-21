@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.2.4](https://github.com/mm503/stallhound/compare/v0.2.3...v0.2.4) (2026-12-21)
+
+
+### Features
+
+* shorter final screen with IPv4 and IPv6 side by side ([1fcdcc7](https://github.com/mm503/stallhound/commit/1fcdcc78d79bcbef6e413778299ca4516abbd388))
+
+
+### Bug Fixes
+
+* judge uploads against each other and keep one bad connection from reading as an IPv6 fault ([5b98b61](https://github.com/mm503/stallhound/commit/5b98b617c42a45e508a6a40d5dd589efc076e5b1))
+
 ## [0.2.3](https://github.com/mm503/stallhound/compare/v0.2.2...v0.2.3) (2026-12-16)
 
 
