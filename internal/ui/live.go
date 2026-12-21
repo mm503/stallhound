@@ -80,7 +80,7 @@ func NewLive(w io.Writer, width int, color bool) *Live {
 func (l *Live) Watch(f probe.FlowStart) {
 	h := fmt.Sprintf("%s  %s", f.Target, famName(f.Family))
 	if f.Retest != "" {
-		h += "  [follow-up: " + f.Retest + "]"
+		h += "  [re-test: " + retestKind(f.Retest) + "]"
 	}
 	fl := &liveFlow{index: f.Index, remote: f.Conn.RemoteAddr().String(), want: f.Want,
 		dialStart: f.Conn.DialStart, src: f.Conn, lastGrow: time.Now()}
@@ -223,7 +223,9 @@ func (l *Live) Stop() {
 
 func (l *Live) erase() {
 	if l.drawn > 0 {
-		fmt.Fprintf(l.w, "\x1b[%dA\x1b[J", l.drawn)
+		// Ctrl-C echoes "^C" and leaves the cursor after it, so go back to
+		// the first column before clearing.
+		fmt.Fprintf(l.w, "\r\x1b[%dA\x1b[J", l.drawn)
 		l.drawn = 0
 	}
 }

@@ -603,6 +603,7 @@ func (s *runState) addPings(t *config.Target, res []probe.ICMPResult, loaded boo
 		switch o.Size {
 		case probe.ICMPSmall:
 			ps.Loss56, ps.RTTMs = o.LossRatio, o.RTTMs
+			ps.Sent, ps.Recv = o.Sent, o.Recv
 			if !loaded {
 				s.idleRTT[t.Name] = o.RTTMs
 			}

@@ -83,37 +83,44 @@ func truncate(s string, width int) string {
 
 // connDetail is the class and the signals behind it.
 func connDetail(c *record.Conn) string {
-	var parts []string
+	facts := connFacts(c)
 	if c.Class != record.ClassOK && !(c.Class == record.ClassStalled && c.LongestStallMs >= 1000) {
-		parts = append(parts, c.Class) // a stall is named with its length below
+		facts = append([]string{c.Class}, facts...) // a stall is named with its length
 	}
+	return strings.Join(facts, ", ")
+}
+
+// connFacts are the signals measured on a connection, in words.
+func connFacts(c *record.Conn) []string {
+	var parts []string
 	if c.OOORatio != nil && *c.OOORatio > 0 {
-		parts = append(parts, "ooo "+pct(*c.OOORatio))
+		parts = append(parts, pct(*c.OOORatio)+" out of order")
+	}
+	if c.UploadLoss != nil && *c.UploadLoss > 0 {
+		parts = append(parts, pct(*c.UploadLoss)+" sent again")
 	}
 	if c.LongestStallMs >= 1000 {
 		parts = append(parts, fmt.Sprintf("stalled %.1fs", c.LongestStallMs/1000))
 	}
+	if c.Baseline != nil && (c.Class == record.ClassCrawl || c.Class == record.ClassSlow) {
+		parts = append(parts, fmt.Sprintf("the fastest other upload got %s", rate(c.Baseline.Mbps)))
+	}
 	if c.Err != "" {
 		parts = append(parts, c.Err)
 	}
-	return strings.Join(parts, ", ")
+	return parts
 }
 
-// medianText is the median rate of one connection of the batch, or "-"
-// when the target refused the batch and the connections say nothing about
-// the path.
-func medianText(b *probe.Batch) string {
-	if b.Refused != 0 {
-		return "-"
+// batchRate is the speed of a batch: its connections' combined rate at its
+// peak or, for one connection, that connection's own. ok is false when it is
+// unknown, when its connections ran one after another, or when the target
+// refused the batch, which then says nothing about the path.
+func batchRate(b *probe.Batch) (mbps float64, ok bool) {
+	switch {
+	case b.Refused != 0 || b.SetupErr != "" || b.TotalMbps <= 0:
+		return 0, false
+	case len(b.Conns) == 1:
+		return b.Stats.MedianMbps, true
 	}
-	return rate(b.Stats.MedianMbps)
-}
-
-// totalText is the batch's connections' combined rate at its peak, or "-"
-// when it is unknown or the target refused the batch.
-func totalText(b *probe.Batch) string {
-	if b.Refused != 0 || b.TotalMbps <= 0 {
-		return "-"
-	}
-	return rate(b.TotalMbps)
+	return b.TotalMbps, true
 }

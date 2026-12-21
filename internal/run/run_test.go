@@ -437,7 +437,7 @@ func TestFollowUpPingsTheAffectedServer(t *testing.T) {
 	if sp.Target != "cdn" || sp.Group != "cdn" || sp.Addr != "127.0.0.1" || sp.Sent < 10 || sp.Recv != sp.Sent || sp.RTTMs == nil {
 		t.Errorf("server ping = %+v, want every echo to 127.0.0.1 answered", sp)
 	}
-	if ev := strings.Join(rep.Result.Verdicts[0].Evidence, "\n"); !strings.Contains(ev, "pings to cdn's server 127.0.0.1 were clean: 0.0% lost") {
+	if ev := strings.Join(rep.Result.Verdicts[0].Evidence, "\n"); !strings.Contains(ev, "pings to cdn's server 127.0.0.1 were clean: none of ") {
 		t.Errorf("verdict does not use the server ping: %v", rep.Result.Verdicts[0].Evidence)
 	}
 }
