@@ -40,10 +40,14 @@ debian-fastly  IPv4
 
 When the batch finishes, its rows collapse to one line, coloured by its
 worst connection: red for stalled, crawling, failed or reset connections,
-yellow for lossy or slow ones. The line shows the batch's `total`, the
-connections' combined rate at their peak, which is the number to compare
-with your line's speed, and `per conn`, the median connection's rate. It
-also shows the ping loss and latency measured alongside the batch.
+yellow for lossy or slow ones. The line shows how many connections ran, their
+combined rate at their peak, which is the number to compare with your line's
+speed, the median connection's rate (`each`), and `ok` or how many were bad.
+Then come the latency measured alongside the batch, the idle latency, and
+how many pings were lost, if any. A re-test is marked, for example
+`[re-test: same server]`.
+
+With `--repeat`, each round runs the downloads and then the uploads.
 
 When stdout is not a terminal, or with `--plain`, stallhound prints one line
 per finished connection and batch instead, with no cursor movement.
@@ -76,21 +80,24 @@ question.
 
 ## Reading the final screen
 
-The top lines are `Link` (the interface and whether it is Wi-Fi), `Line`
+The top lines are `Link` (the interface, whether it is Wi-Fi, and which IP
+families were tested), `Line`
 (the line speed loss was judged by: yours from the config, or the fastest
 download in the run; see
 [Diagnosis](diagnosis.md#a-batch-that-fills-the-wan-by-itself)), `Config`
-(the file used, when there is one), `Skipped` (each check that did not run,
-and why) and `Stopped` (when Ctrl-C cut the run short). Then a table, one row
-per batch:
+(the file used, when there is one), `Not run` (each check that did not run,
+and why) and `Stopped` (when Ctrl-C cut the run short).
+
+IPv6 is tested whenever your connection has it, which can differ from one
+network port to the next. `-4`, or `ipv6: false` in the config, turns it off.
+
+Then a table, with one row per target:
 
 | Column | Meaning |
 | --- | --- |
-| `TARGET`, `FAM`, `CONNS` | The target, its IP family and the number of connections |
-| `TOTAL` | The connections' combined rate at their peak: compare it with your line's speed |
-| `PER CONN` | The median connection's rate |
-| `BAD` | Connections that stalled, crawled, were lossy, failed or were reset |
-| `WORST` | The worst bad connection and why |
+| `DOWNLOAD`, `UPLOAD` | The target |
+| `IPv4`, `IPv6` | Its speed over that IP family. A download's is the connections' combined rate at their peak: compare it with your line's speed. An upload's is the rate of its one connection. With `--repeat`, the median of the rounds. `-` means it was not tested |
+| Last column | `ok`, or how many connections were bad and how, for example `1 of 16 bad (lossy)`. `slower` marks an upload at less than half the speed of the run's fastest other one: worth knowing, but not a fault |
 
 A target that answered HTTP 429 or 403 is shown as `refused (HTTP 429)` with
 no rates. It is never assessed or followed up, and it is skipped for the
@@ -98,8 +105,10 @@ rest of the run, because a refusal says nothing about your connection.
 
 Below the table:
 
-- **Follow-ups**: the re-tests that ran (see below), and a ping to each
-  affected server.
+- **Bad connections**: what was measured on each, the slowest three of a
+  target first. `-v` lists every connection.
+- **Re-tests of** a target: the follow-up tests that ran (see below), and a
+  ping to the affected server.
 - **Verdict**: the fault pattern, or "No fault found". If no batch finished
   it says "No result: no batch finished".
 - **Where**: the part of the path the fault is most likely in.
@@ -112,7 +121,8 @@ Below the table:
 - **Hint**: a suggestion that is not a verdict. The one that exists today
   is shown when out-of-order packets appeared on every target: "If your
   firewall shapes traffic, disable the shaper and run stallhound again."
-- **Next**: commands that would settle it. With more than one verdict they
+- **Next**: commands that would settle it. When that target refused requests
+  during the run, it says to wait first. With more than one verdict they
   name a target of the one the run is surest of. A URL you gave is repeated
   as the URL, quoted for the shell and with any password in it replaced, and
   a `--config` you gave is repeated too.
@@ -137,11 +147,12 @@ against the same target:
 
 | Test | What it shows |
 | --- | --- |
-| Pinned to the edge | Whether the one server address the bad connection used is bad |
-| Other edges | Whether the other addresses of the same content network are clean |
-| Fixed source port | Four connections, one after another, from the bad connection's local port to the same server. If they are bad again, the fault follows the connection's address and port, which is what a per-connection path fault does |
-| Other IP family | Whether only IPv4 or only IPv6 is affected |
+| Same server | Whether the one server address the bad connection used is bad |
+| Same source port | Four connections, one after another, from the bad connection's local port to the same server. If they are bad again, the fault follows the connection's address and port, which is what a per-connection path fault does |
+| Its other servers | Whether the other addresses of the same content network are clean |
+| Over IPv4, or over IPv6 | Whether only IPv4 or only IPv6 is affected |
 | Backup WAN | With the `alt_path` plugin: whether the same transfer is clean through your backup connection, which clears this computer, your LAN and the target |
+| Same upload again | For a bad upload, instead of the tests above: the upload twice more, one after another |
 
 Then it pings the affected server itself for 8 seconds, with nothing else
 running. The pings shown next to each batch go to fixed hosts, so they can
@@ -166,7 +177,7 @@ stallhound captures its own probe traffic for the whole run, if it can: as
 root, or on Linux with `CAP_NET_RAW`, or on macOS when `/dev/bpf*` is
 readable (Wireshark's ChmodBPF does that). Without access the capture is
 skipped and the final screen says so. If reading the interface fails
-partway, `Skipped` lists the capture with the error, and `--pcap` and the
+partway, `Not run` lists the capture with the error, and `--pcap` and the
 follow-ups have only the packets from before it.
 
 On its own, the capture is for you: `--pcap FILE` saves it. It also feeds
@@ -220,10 +231,10 @@ network, which the ISP can look into.
 
 | Symptom | Cause and fix |
 | --- | --- |
-| `Skipped  packet capture: ...` | No access to capture. Run with `sudo`, or on macOS install Wireshark's ChmodBPF. |
-| `Skipped  ping checks: ...` | On Linux, run with `sudo`, give the binary `CAP_NET_RAW`, or allow your group in `net.ipv4.ping_group_range`. |
-| `Skipped  traceroute` | Needs raw sockets: run with `sudo`. |
-| `Skipped  <target> (IPv4): ...` | The target could not be used, for example it ignores Range requests or its file is shorter than the range each connection asks for. The reason is shown. |
+| `Not run  packet capture: ...` | No access to capture. Run with `sudo`, or on macOS install Wireshark's ChmodBPF. |
+| `Not run  ping checks: ...` | On Linux, run with `sudo`, give the binary `CAP_NET_RAW`, or allow your group in `net.ipv4.ping_group_range`. |
+| `Not run  traceroute` | Needs raw sockets: run with `sudo`. |
+| `Not run  <target> (IPv4): ...` | The target could not be used, for example it ignores Range requests or its file is shorter than the range each connection asks for. The reason is shown. |
 | `could not start: ...` in a batch line | The request that prepares the batch failed (an error status, a name that did not resolve), so no connection was measured. |
 | A note that a target has no IPv6 route or address | That family is skipped, not reported as a fault. Use `-4`, or `ipv6: false` in the config, to stop trying. |
 | `refused (HTTP 429)` | The server turned away parallel connections. Lower `-n`, or leave the target out. |

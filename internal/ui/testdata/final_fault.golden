@@ -1,25 +1,28 @@
 
-Link      en0  Wi-Fi  (results include your Wi-Fi link)
-Line      about 5.94 Gbps, the fastest download in this run; set context.wan_capacity_mbps to give your real line speed
-Skipped   traceroute: needs root: run with sudo
+Link      en0 Wi-Fi, IPv4 only; results include your Wi-Fi link
+Line      about 5.94 Gbps, the fastest download here (set context.wan_capacity_mbps to give the real speed)
+Not run   traceroute: needs root: run with sudo
 
-TARGET           FAM   CONNS  TOTAL      PER CONN  BAD          WORST
-debian-fastly    IPv4  8      5.19 Gbps  742 Mbps  1 (stalled)  #1 ooo 29.4%, stalled 12.9s
-cloudflare-down  IPv4  8      5.94 Gbps  742 Mbps  0            
-leaseweb-dal     IPv4  8      5.94 Gbps  742 Mbps  0            
+DOWNLOAD         IPv4
+debian-fastly    5.19 Gbps  1 of 8 bad (stalled)
+cloudflare-down  5.94 Gbps  ok
+leaseweb-dal     5.94 Gbps  ok
 
-Follow-ups
-  debian-fastly  fixed source port 50123  3 of 5 bad
+Bad connections
+  debian-fastly  IPv4 #1  stalled: 0.2 Mbps, 29.4% out of order, stalled 12.9s
+
+Re-tests of debian-fastly
+  same source port (50123)  3 of 5 bad
 
 Verdict   Per-connection path fault (pattern 1)
 Where     ISP network or ISP-to-CDN interconnect
 How sure  medium
 Affected  fastly: debian-fastly (1 of 8 bad)
-Because   1 of 8 connections to fastly (debian-fastly) were stalled, crawling, lossy or failed
-          the bad connections averaged an out-of-order ratio of 29.4%, against 0.1% for the healthy connections beside them
-          the control targets on other networks were clean in the same run
-          ICMP was clean: 0.0% loss at 56 bytes
-          not repeated on the same target; run again with --repeat to confirm
+Because   - 1 of 8 connections to fastly (debian-fastly) were stalled, crawling, lossy or failed
+          - the bad connections averaged an out-of-order ratio of 29.4%, against 0.1% for the healthy connections beside them
+          - the independent test servers on other networks were clean in the same run
+          - pings were clean: 0.0% lost at 56 bytes
+          - not repeated on the same target; run again with --repeat to confirm
 
 Next      stallhound check --repeat 10 debian-fastly
 Moved     1.9 GB in 41 s

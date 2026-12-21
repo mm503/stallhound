@@ -38,15 +38,27 @@ xattr -d com.apple.quarantine stallhound
 stallhound
 ```
 
-Each batch draws one line per connection while it runs, then the final
-screen shows a table per target and a verdict:
+Each batch draws one line per connection while it runs. The final screen
+then shows each target's speed over IPv4 and IPv6, the bad connections, what
+the re-tests found, and a verdict:
 
 ```text
+DOWNLOAD         IPv4
+debian-fastly    519 Mbps  1 of 8 bad (stalled)
+cloudflare-down  594 Mbps  ok
+leaseweb-dal     594 Mbps  ok
+
+Bad connections
+  debian-fastly  IPv4 #1  stalled: 0.2 Mbps, 29.4% out of order, stalled 12.9s
+
+Re-tests of debian-fastly (151.101.2.132)
+  same source port (50123)  3 of 4 bad
+
 Verdict   Per-connection path fault (pattern 1)
 Where     ISP network or ISP-to-CDN interconnect
 How sure  medium
 Affected  fastly: debian-fastly (1 of 8 bad)
-Because   12.5% of 8 connections to fastly were stalled, crawling, lossy or failed
+Because   - 1 of 8 connections to fastly (debian-fastly) were stalled, crawling, lossy or failed
           ...
 Next      stallhound check --repeat 10 debian-fastly
 ```

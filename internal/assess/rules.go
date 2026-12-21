@@ -449,8 +449,10 @@ func (s *state) diagnose(group string) Verdict {
 					line += fmt.Sprintf(", while pings to other hosts lost %s", pct(small))
 				}
 				ev = append(ev, line)
+			case lost > 0:
+				ev = append(ev, fmt.Sprintf("pings to %s lost only %d of %d", who, p.Sent-p.Recv, p.Sent))
 			default:
-				ev = append(ev, fmt.Sprintf("pings to %s were clean: %s lost of %d", who, pct(lost), p.Sent))
+				ev = append(ev, fmt.Sprintf("pings to %s were clean: none of %d lost", who, p.Sent))
 			}
 		}
 		return ev
@@ -579,7 +581,7 @@ func (s *state) diagnose(group string) Verdict {
 		conf := Low
 		if len(cleanEdges) > 0 {
 			conf = Medium
-			ev = append(ev, fmt.Sprintf("confined to edge %s; %d other edges of the same CDN were clean", strings.Join(badEdges, ", "), len(cleanEdges)))
+			ev = append(ev, fmt.Sprintf("confined to server %s; %d other servers of the same content network were clean", strings.Join(badEdges, ", "), len(cleanEdges)))
 		} else {
 			ev = append(ev, "only one edge IP was seen, so confinement to an edge is not confirmed")
 		}
@@ -632,7 +634,7 @@ func (s *state) diagnose(group string) Verdict {
 		}
 		switch {
 		case len(cleanControls) > 0:
-			ev = append(ev, "the control targets on other networks were clean in the same run")
+			ev = append(ev, "the independent test servers on other networks were clean in the same run")
 		case someClean && group == config.ControlGroup:
 			// The controls are the finding; the other groups are what they
 			// compare with. A test server can be slow by itself, so this
@@ -643,14 +645,14 @@ func (s *state) diagnose(group string) Verdict {
 			ev = append(ev, "the independent test servers were not clean either, but these groups were: "+strings.Join(cleanGroups, ", "))
 			conf = Low
 		case someClean:
-			ev = append(ev, "no control targets reported, but these groups were clean: "+strings.Join(cleanGroups, ", "))
+			ev = append(ev, "no independent test server reported, but these groups were clean: "+strings.Join(cleanGroups, ", "))
 			conf = Low
 		default:
 			ev = append(ev, "no clean comparison group in this run")
 			conf = Low
 		}
 		if okS {
-			ev = append(ev, fmt.Sprintf("ICMP was clean: %s loss at 56 bytes", pct(small)))
+			ev = append(ev, fmt.Sprintf("pings were clean: %s lost at 56 bytes", pct(small)))
 		} else {
 			ev = append(ev, "no ping data in this run")
 		}
@@ -673,12 +675,12 @@ func (s *state) diagnose(group string) Verdict {
 				// Nothing was healthy, so the repeats cannot show that the
 				// fault picks flows. They do show it without parallel load.
 				conf = raise(conf, 1)
-				ev = append(ev, fmt.Sprintf("fixed source port: all %d repeats from port %d were bad, one connection at a time, so the batch's own congestion is not the cause", r.Total, r.LocalPort))
+				ev = append(ev, fmt.Sprintf("same source port: all %d repeats from port %d were bad, one connection at a time, so the batch's own congestion is not the cause", r.Total, r.LocalPort))
 			case r.Bad == r.Total:
 				conf = raise(conf, 1)
-				ev = append(ev, fmt.Sprintf("fixed source port: all %d repeats from port %d were bad, so the fault follows the flow's hash", r.Total, r.LocalPort))
+				ev = append(ev, fmt.Sprintf("same source port: all %d repeats from port %d were bad, so the fault follows the flow's hash", r.Total, r.LocalPort))
 			default:
-				ev = append(ev, fmt.Sprintf("fixed source port: %d of %d repeats from port %d were bad", r.Bad, r.Total, r.LocalPort))
+				ev = append(ev, fmt.Sprintf("same source port: %d of %d repeats from port %d were bad", r.Bad, r.Total, r.LocalPort))
 			}
 		}
 		if r := s.latestRetest(group, record.RetestAltPath, ""); r != nil && r.Total >= 4 {
@@ -700,10 +702,10 @@ func (s *state) diagnose(group string) Verdict {
 			}
 		}
 		if pin != nil && others != nil {
-			ev = append(ev, fmt.Sprintf("edge pinning: %d of %d bad on edge %s, %d of %d bad on the CDN's other edges", pin.Bad, pin.Total, pin.Edge, others.Bad, others.Total))
+			ev = append(ev, fmt.Sprintf("re-tests: %d of %d bad on server %s, %d of %d bad on the content network's other servers", pin.Bad, pin.Total, pin.Edge, others.Bad, others.Total))
 		}
 		if r := s.latestRetest(group, record.RetestFamilySwap, ""); r != nil {
-			ev = append(ev, fmt.Sprintf("family swap: %d of %d bad over %s", r.Bad, r.Total, r.Family))
+			ev = append(ev, fmt.Sprintf("the same transfers over %s: %d of %d bad", famName(r.Family), r.Bad, r.Total))
 		}
 		if capt != nil && capt.LossAt == record.LossUpstream {
 			conf = High

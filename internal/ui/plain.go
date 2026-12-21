@@ -3,6 +3,7 @@ package ui
 import (
 	"fmt"
 	"io"
+	"strings"
 	"sync"
 
 	"github.com/mm503/stallhound/internal/probe"
@@ -55,32 +56,50 @@ func connLine(i int, c *record.Conn) string {
 	return line
 }
 
+// batchLine is a finished batch on one line, in columns that line up from
+// batch to batch.
 func batchLine(b *probe.Batch, ps *run.PingSummary) string {
+	line := fmt.Sprintf("%-15s  %s  ", b.Target.Name, famName(b.Family))
+	kind := ""
+	if isRetest(b) {
+		kind = "  [re-test: " + retestKind(b.Conns[0].Retest) + "]"
+	}
+	switch {
+	case b.Refused != 0:
+		return line + fmt.Sprintf("refused (HTTP %d)", b.Refused) + kind
+	case b.SetupErr != "":
+		// No connection opened, so there is nothing to count or rate.
+		return line + "could not start: " + b.SetupErr + kind
+	}
 	bad := 0
 	for _, c := range b.Conns {
-		if record.IsBad(c.Class) || c.Class == record.ClassReset {
+		if isBad(c) {
 			bad++
 		}
 	}
-	kind := ""
-	if len(b.Conns) > 0 && b.Conns[0].Retest != "" {
-		kind = "  [follow-up: " + b.Conns[0].Retest + "]"
+	conns, each := fmt.Sprintf("%2d conns", len(b.Conns)), ""
+	if len(b.Conns) == 1 {
+		conns = " 1 conn"
+	} else {
+		each = rate(b.Stats.MedianMbps) + " each"
 	}
-	badText := fmt.Sprintf("bad %d", bad)
-	if b.Refused != 0 {
-		badText = fmt.Sprintf("refused (HTTP %d)", b.Refused)
+	total := "-"
+	if v, ok := batchRate(b); ok {
+		total = rate(v)
 	}
-	line := fmt.Sprintf("%s  %s  %d conns  total %s  per conn %s  %s%s", b.Target.Name, famName(b.Family),
-		len(b.Conns), totalText(b), medianText(b), badText, kind)
-	if b.SetupErr != "" && b.Refused == 0 {
-		// No connection opened, so there is nothing to count or rate.
-		line = fmt.Sprintf("%s  %s  could not start: %s%s", b.Target.Name, famName(b.Family), b.SetupErr, kind)
+	status := "ok"
+	if bad > 0 {
+		status = fmt.Sprintf("%d bad", bad)
 	}
-	if ps != nil && ps.Loss56 != nil {
-		line += fmt.Sprintf("  ping loss %s", pct(*ps.Loss56))
-		if ps.RTTMs != nil && ps.IdleRTTMs != nil {
-			line += fmt.Sprintf(" rtt %.0f ms (idle %.0f)", *ps.RTTMs, *ps.IdleRTTMs)
+	line += fmt.Sprintf("%-8s  %9s  %14s  %-5s", conns, total, each, status)
+	if ps != nil && ps.RTTMs != nil {
+		line += fmt.Sprintf("  ping %.0f ms", *ps.RTTMs)
+		if ps.IdleRTTMs != nil {
+			line += fmt.Sprintf(" (idle %.0f)", *ps.IdleRTTMs)
 		}
 	}
-	return line
+	if ps != nil && ps.Sent > ps.Recv {
+		line += fmt.Sprintf("  %d of %d pings lost", ps.Sent-ps.Recv, ps.Sent)
+	}
+	return strings.TrimRight(line+kind, " ")
 }

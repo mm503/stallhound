@@ -43,6 +43,7 @@ type PingSummary struct {
 	Target           string
 	Loss56, Loss1472 *float64
 	RTTMs, IdleRTTMs *float64
+	Sent, Recv       int // small echoes sent and answered
 }
 
 // Trace is a TCP traceroute to an affected edge.

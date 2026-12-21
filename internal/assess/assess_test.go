@@ -367,7 +367,7 @@ func TestAffectedControlsAreNotCalledMissing(t *testing.T) {
 	if !strings.Contains(ev, "16 of 16 connections to the independent test servers (leaseweb-dal, clouvider-dal) were") {
 		t.Errorf("evidence does not name the affected servers in plain words: %v", v.Evidence)
 	}
-	if strings.Contains(ev, "no control targets reported") {
+	if strings.Contains(ev, "no independent test server reported") {
 		t.Errorf("evidence says the controls did not report, but they are the affected group: %v", v.Evidence)
 	}
 	// The clean groups need not be content networks: a URL given on the
@@ -389,7 +389,7 @@ func TestBadControlsAreNotCalledMissing(t *testing.T) {
 		}
 	}
 	ev := strings.Join(fastly.Evidence, "\n")
-	if fastly.Pattern != 1 || strings.Contains(ev, "no control targets reported") {
+	if fastly.Pattern != 1 || strings.Contains(ev, "no independent test server reported") {
 		t.Errorf("pattern %d, evidence %v; want pattern 1 that does not say the controls did not report", fastly.Pattern, fastly.Evidence)
 	}
 	if !strings.Contains(ev, "the independent test servers were not clean either, but these groups were: cloudflare") {
@@ -408,7 +408,7 @@ func TestFixedPortWithEveryConnectionBad(t *testing.T) {
 	if strings.Contains(ev, "follows the flow's hash") {
 		t.Errorf("evidence claims a per-flow fault although every connection was bad: %v", v.Evidence)
 	}
-	want := "fixed source port: all 4 repeats from port 47032 were bad, one connection at a time, so the batch's own congestion is not the cause"
+	want := "same source port: all 4 repeats from port 47032 were bad, one connection at a time, so the batch's own congestion is not the cause"
 	if !strings.Contains(ev, want) {
 		t.Errorf("evidence does not say what the repeats show: %v", v.Evidence)
 	}
@@ -447,9 +447,9 @@ func TestServerPingEvidence(t *testing.T) {
 		{"lossy", assess.ServerPing{Target: "leaseweb-dal", Group: config.ControlGroup, Addr: "209.58.159.68", Sent: 40, Recv: 31},
 			"pings to leaseweb-dal's server 209.58.159.68 lost 22.5% of 40, while pings to other hosts lost 0.0%"},
 		{"clean", assess.ServerPing{Target: "leaseweb-dal", Group: config.ControlGroup, Addr: "209.58.159.68", Sent: 40, Recv: 40},
-			"pings to leaseweb-dal's server 209.58.159.68 were clean: 0.0% lost of 40"},
+			"pings to leaseweb-dal's server 209.58.159.68 were clean: none of 40 lost"},
 		{"one lost echo is not loss", assess.ServerPing{Target: "leaseweb-dal", Group: config.ControlGroup, Addr: "209.58.159.68", Sent: 40, Recv: 39},
-			"pings to leaseweb-dal's server 209.58.159.68 were clean: 2.5% lost of 40"},
+			"pings to leaseweb-dal's server 209.58.159.68 lost only 1 of 40"},
 		{"no reply", assess.ServerPing{Target: "leaseweb-dal", Group: config.ControlGroup, Addr: "209.58.159.68", Sent: 40, Recv: 0},
 			"leaseweb-dal's server 209.58.159.68 does not answer pings, so they say nothing about the path to it"},
 		{"too few", assess.ServerPing{Target: "leaseweb-dal", Group: config.ControlGroup, Addr: "209.58.159.68", Sent: 3, Recv: 1}, ""},
@@ -656,7 +656,7 @@ func twoTargets() assess.Run {
 // the same group: it neither confirms that target's fault nor raises the
 // confidence in it.
 func TestFollowUpOnAnotherTargetDoesNotCorroborate(t *testing.T) {
-	const fixed = "fixed source port"
+	const fixed = "same source port"
 	for name, r := range map[string]func(*assess.Run){
 		"fixed-port repeats": func(r *assess.Run) {
 			r.Retests = []record.Retest{{Kind: record.RetestFixedPort, Target: "other", Group: "a", LocalPort: 47024, Total: 4, Bad: 4}}
@@ -683,7 +683,7 @@ func TestFollowUpOnAnotherTargetDoesNotCorroborate(t *testing.T) {
 	run := twoTargets()
 	run.Retests = []record.Retest{{Kind: record.RetestFixedPort, Target: "edge", Source: run.Batches[0].Conns[0].Batch, Group: "a", LocalPort: 47024, Total: 4, Bad: 4}}
 	v := expect(t, assess.Assess(run, th), 1, assess.SegISPOrInterconnect, assess.High)
-	if !strings.Contains(strings.Join(v.Evidence, "\n"), "fixed source port: all 4 repeats from port 47024 were bad") {
+	if !strings.Contains(strings.Join(v.Evidence, "\n"), "same source port: all 4 repeats from port 47024 were bad") {
 		t.Errorf("the affected target's own re-test is missing: %v", v.Evidence)
 	}
 }
@@ -714,12 +714,12 @@ func TestEdgePinningIsNotPairedAcrossTargets(t *testing.T) {
 		{Kind: record.RetestOtherEdges, Target: "second", Group: "a", Total: 8},
 	}
 	v := expect(t, assess.Assess(both, th), 1, assess.SegISPOrInterconnect, assess.Medium)
-	if strings.Contains(strings.Join(v.Evidence, "\n"), "edge pinning") {
+	if strings.Contains(strings.Join(v.Evidence, "\n"), "re-tests: ") {
 		t.Errorf("edge results of two targets were paired: %v", v.Evidence)
 	}
 	both.Retests[1].Target = "edge"
 	v = expect(t, assess.Assess(both, th), 1, assess.SegISPOrInterconnect, assess.Medium)
-	if want := "edge pinning: 2 of 8 bad on edge 192.0.2.1, 0 of 8 bad on the CDN's other edges"; !strings.Contains(strings.Join(v.Evidence, "\n"), want) {
+	if want := "re-tests: 2 of 8 bad on server 192.0.2.1, 0 of 8 bad on the content network's other servers"; !strings.Contains(strings.Join(v.Evidence, "\n"), want) {
 		t.Errorf("want %q in %v", want, v.Evidence)
 	}
 }

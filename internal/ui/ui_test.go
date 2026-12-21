@@ -91,9 +91,8 @@ func TestFinalFault(t *testing.T) {
 }
 
 // The independent test servers can be the affected group. The final screen
-// then says so in plain words and names the targets, and the follow-up list
-// says which target each re-test was for, lined up even with long IPv6
-// edges.
+// then says so in plain words and names the targets, and the re-tests are
+// listed under the target they were for, with the server's address.
 func TestFinalAffectedTestServers(t *testing.T) {
 	crawling := sim.Flow{Mbps: 2, OOO: 0.15, Incomplete: true}
 	bs := []*probe.Batch{
@@ -125,13 +124,16 @@ func TestFinalAffectedTestServers(t *testing.T) {
 		// Most affected first, with how much of each: one hampered
 		// connection must not read like a server where every one crawled.
 		"Affected  independent test servers: leaseweb-dal (8 of 8 bad), clouvider-dal (8 of 8 bad), hetzner-ash (1 of 2 bad)\n",
-		"\nFollow-ups\n" +
-			"  clouvider-dal  pinned to 2a0b:f302:2:2::2         8 of 8 bad\n" +
-			"  clouvider-dal  fixed source port 47060            4 of 4 bad\n" +
-			"  leaseweb-dal   pinned to 2606:9880:2100:a00e::77  8 of 8 bad\n" +
-			"  leaseweb-dal   over IPv4                          7 of 8 bad  (1 of 8 repeats could not connect)\n" +
-			"  clouvider-dal  ping 2a0b:f302:2:2::2              5 of 40 lost, 55 ms\n" +
-			"  leaseweb-dal   ping 2606:9880:2100:a00e::77       no reply to 40\n",
+		"\nRe-tests of clouvider-dal (2a0b:f302:2:2::2)\n" +
+			"  same server               8 of 8 bad\n" +
+			"  same source port (47060)  4 of 4 bad\n" +
+			"  ping                      5 of 40 lost, 55 ms\n" +
+			"\nRe-tests of leaseweb-dal (2606:9880:2100:a00e::77)\n" +
+			"  same server  8 of 8 bad\n" +
+			"  over IPv4    7 of 8 bad (1 of 8 repeats could not connect)\n" +
+			"  ping         no reply to 40\n",
+		// The list of bad connections is capped per target.
+		"  leaseweb-dal   IPv4     and 5 more\n",
 	} {
 		if !strings.Contains(buf.String(), want) {
 			t.Errorf("want %q in\n%s", want, buf.String())
@@ -152,7 +154,7 @@ func TestFinalLine(t *testing.T) {
 		want       string
 	}{
 		{2000, true, "Line      2.00 Gbps, from your config\n"},
-		{1890, false, "Line      about 1.89 Gbps, the fastest download in this run; set context.wan_capacity_mbps to give your real line speed\n"},
+		{1890, false, "Line      about 1.89 Gbps, the fastest download here (set context.wan_capacity_mbps to give the real speed)\n"},
 		{0, false, "Line      unknown: set context.wan_capacity_mbps, or packets a batch loses by filling your line count against the path\n"},
 	} {
 		rep := report(false)
@@ -243,7 +245,7 @@ func TestLiveEventsAndStop(t *testing.T) {
 	l.Event(run.BatchDone{Batch: rep.Batches[0]})
 	l.Stop()
 	out := buf.String()
-	if !strings.Contains(out, "note     hello") || !strings.Contains(out, "debian-fastly  IPv4  8 conns") {
+	if !strings.Contains(out, "note     hello") || !strings.Contains(out, "debian-fastly    IPv4   8 conns") {
 		t.Errorf("live output lacks the message or finished batch:\n%q", out)
 	}
 	if l.drawn != 0 {
@@ -328,7 +330,7 @@ func TestLiveBatchDoneIsOneLine(t *testing.T) {
 	if strings.Contains(out, "#1") {
 		t.Errorf("finished batch lists connections:\n%q", out)
 	}
-	if !strings.Contains(out, "\x1b[31m") || !strings.Contains(out, "bad 1") {
+	if !strings.Contains(out, "\x1b[31m") || !strings.Contains(out, "  1 bad") {
 		t.Errorf("summary line is not red or lacks the bad count:\n%q", out)
 	}
 	buf.Reset()
@@ -395,7 +397,7 @@ func TestRefusedBatchShowsNoMedian(t *testing.T) {
 	}
 	buf.Reset()
 	NewPlain(&buf).Event(run.BatchDone{Batch: rep.Batches[0]})
-	if !strings.Contains(buf.String(), "total -  per conn -  refused") {
+	if last := lastLine(buf.String()); last != "debian-fastly    IPv4  refused (HTTP 429)" {
 		t.Errorf("plain batch line shows a median: %q", buf.String())
 	}
 }
@@ -424,7 +426,7 @@ func TestFinalDeclined(t *testing.T) {
 	if !strings.Contains(out, "Stopped   you chose not to test over Wi-Fi; nothing was tested\n") {
 		t.Errorf("no Stopped line:\n%s", out)
 	}
-	if strings.Contains(out, "Verdict") || strings.Contains(out, "TARGET") {
+	if strings.Contains(out, "Verdict") || strings.Contains(out, "DOWNLOAD") {
 		t.Errorf("a run that tested nothing shows a table or a verdict:\n%s", out)
 	}
 }
@@ -470,7 +472,7 @@ func TestBatchThatCouldNotStart(t *testing.T) {
 			row = line
 		}
 	}
-	if !strings.Contains(row, "could not start") || !strings.Contains(row, "HTTP 503") || strings.Contains(row, "1 (failed)") {
+	if !strings.Contains(row, "could not start") || !strings.Contains(row, "HTTP 503") || strings.Contains(row, " bad") {
 		t.Errorf("final row = %q; want it shown as not started, with the reason", row)
 	}
 	line := batchLine(b, nil)
@@ -481,5 +483,135 @@ func TestBatchThatCouldNotStart(t *testing.T) {
 	writeEvent(&buf, run.BatchDone{Batch: b}, palette{})
 	if strings.Contains(buf.String(), "#1") {
 		t.Errorf("plain output lists a connection for a batch that opened none:\n%s", buf.String())
+	}
+}
+
+func lastLine(s string) string {
+	lines := strings.Split(strings.TrimRight(s, "\n"), "\n")
+	return lines[len(lines)-1]
+}
+
+// overIPv6 moves a batch to IPv6; asUpload makes it one upload.
+func overIPv6(b *probe.Batch) *probe.Batch {
+	b.Family = "ipv6"
+	for _, c := range b.Conns {
+		c.Family = "ipv6"
+	}
+	return b
+}
+
+func asUpload(b *probe.Batch, base *record.Baseline) *probe.Batch {
+	b.Target.Kind = config.KindUpload
+	for _, c := range b.Conns {
+		c.Direction, c.Baseline = "upload", base
+	}
+	b.Stats = classify.Batch(b.Conns, config.Default().Classify)
+	return b
+}
+
+// IPv4 and IPv6 stand side by side, uploads have a section of their own, and
+// with --repeat each speed is the middle one of the rounds.
+func TestFinalSpeedTable(t *testing.T) {
+	down := func(seq int, mbps float64) *probe.Batch {
+		return batch(seq, "leaseweb-dal", config.ControlGroup, "108.59.15.1", sim.Flows(8, 8, sim.Flow{Mbps: mbps})...)
+	}
+	up := func(seq int, mbps float64) *probe.Batch {
+		return batch(seq, "cloudflare-up", "cloudflare", "172.66.0.218", sim.Flow{Mbps: mbps, Upload: true})
+	}
+	rep := &run.Report{Link: probe.Link{Iface: "en9", Kind: "ethernet"}, Batches: []*probe.Batch{
+		down(1, 10), down(2, 200), down(3, 300), overIPv6(down(4, 70)),
+		asUpload(up(5, 612), nil),
+		overIPv6(asUpload(up(6, 3.2), &record.Baseline{Target: "cloudflare-up", Family: "ipv4", Mbps: 612})),
+	}}
+	var buf bytes.Buffer
+	Final(&buf, rep, false, false)
+	for _, want := range []string{
+		"Link      en9 ethernet, IPv4 and IPv6 (-4 tests IPv4 only)\n",
+		"DOWNLOAD       IPv4       IPv6\n" +
+			"leaseweb-dal   1.60 Gbps  560 Mbps  ok\n" +
+			"UPLOAD         IPv4       IPv6\n" +
+			"cloudflare-up  612 Mbps   3.2 Mbps  1 of 2 bad (crawl over IPv6)\n" +
+			"Speeds are the median of up to 3 rounds.\n",
+		"  cloudflare-up  IPv6 #1  crawl: 3.2 Mbps, ",
+		"the fastest other upload got 612 Mbps\n",
+	} {
+		if !strings.Contains(buf.String(), want) {
+			t.Errorf("want %q in\n%s", want, buf.String())
+		}
+	}
+}
+
+// A slower upload is pointed out, and with repeats so is how many of the
+// rounds it was, since the speed shown is the median.
+func TestSlowerUploads(t *testing.T) {
+	up := func(seq int, mbps float64, base *record.Baseline) *probe.Batch {
+		return asUpload(batch(seq, "up", "cdn", "172.66.0.218", sim.Flow{Mbps: mbps, Upload: true}), base)
+	}
+	fast := &record.Baseline{Target: "up", Family: "ipv4", Mbps: 472}
+	for _, tc := range []struct {
+		bs     []*probe.Batch
+		speed  string
+		status string
+	}{
+		{[]*probe.Batch{up(1, 145, fast), up(2, 472, nil)}, "308 Mbps", "1 of 2 slower"},
+		{[]*probe.Batch{up(1, 472, nil), overIPv6(up(2, 145, fast))}, "472 Mbps", "slower over IPv6"},
+		{[]*probe.Batch{up(1, 145, fast)}, "145 Mbps", "slower"},
+		{[]*probe.Batch{up(1, 472, nil)}, "472 Mbps", "ok"},
+	} {
+		speed, _ := speedText(tc.bs, "ipv4")
+		if status := targetStatus(tc.bs, palette{}); speed != tc.speed || status != tc.status {
+			t.Errorf("got %s, %s; want %s, %s", speed, status, tc.speed, tc.status)
+		}
+	}
+}
+
+// A line without IPv6 says so where the link is named, so nobody wonders
+// whether it was tested.
+func TestFinalNamesTheMissingFamily(t *testing.T) {
+	rep := report(false)
+	rep.NoFamily = "ipv6"
+	var buf bytes.Buffer
+	Final(&buf, rep, false, false)
+	if want := "Link      en0 Wi-Fi, IPv4 only (no IPv6 here); results include your Wi-Fi link\n"; !strings.Contains(buf.String(), want) {
+		t.Errorf("want %q in\n%s", want, buf.String())
+	}
+}
+
+// Next says to wait before a target that is refusing requests is repeated.
+func TestFinalWaitsAfterARefusal(t *testing.T) {
+	rep := report(true)
+	rep.WaitFor = "debian-fastly"
+	var buf bytes.Buffer
+	Final(&buf, rep, false, false)
+	want := "Next      wait a while first: debian-fastly is refusing requests from your address\n" +
+		"          stallhound check --repeat 10 debian-fastly\n"
+	if !strings.Contains(buf.String(), want) {
+		t.Errorf("want %q in\n%s", want, buf.String())
+	}
+}
+
+// Lost pings are given as a count: one of seven is not "14.3%" of anything
+// worth a decimal. A batch that lost none does not mention it.
+func TestBatchLinePings(t *testing.T) {
+	b := report(false).Batches[0]
+	ps := &run.PingSummary{RTTMs: new(12.0), IdleRTTMs: new(4.0), Sent: 7, Recv: 6}
+	if got := batchLine(b, ps); !strings.HasSuffix(got, "  ok     ping 12 ms (idle 4)  1 of 7 pings lost") {
+		t.Errorf("batch line = %q", got)
+	}
+	ps.Recv = 7
+	if got := batchLine(b, ps); strings.Contains(got, "lost") {
+		t.Errorf("batch line mentions loss with none lost: %q", got)
+	}
+}
+
+// Ctrl-C leaves "^C" and the cursor behind it on the line under the live
+// block, so erasing starts from the first column.
+func TestEraseStartsAtTheFirstColumn(t *testing.T) {
+	var buf bytes.Buffer
+	l := NewLive(&buf, 100, false)
+	l.drawn = 2
+	l.erase()
+	if got := buf.String(); got != "\r\x1b[2A\x1b[J" {
+		t.Errorf("erase wrote %q", got)
 	}
 }
