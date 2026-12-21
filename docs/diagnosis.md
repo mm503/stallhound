@@ -12,7 +12,7 @@ Each probe connection is sampled from dial to close. From the series:
 | Metric | Definition |
 | --- | --- |
 | Goodput | Body bytes over the time from first byte to end; also the median 100 ms interval and the minimum over any 1 s window |
-| Stall | A span of at least 500 ms over which the received-byte counter was seen standing still: from the last sample that showed growth to the last one that showed none. Two samples that both show growth are never a stall, however far apart a paused sampler put them. The longest one is recorded |
+| Stall | A span of at least 500 ms over which the received-byte counter was seen standing still: from the last sample that showed growth to the last one that showed none. Two samples that both show growth are never a stall, however far apart a paused sampler put them. The longest one is recorded. An upload is measured by the bytes the server acknowledged or, on macOS, which does not report those, the bytes sent for the first time. Once all of an upload is out, the wait for the server's answer is neither a stall nor part of its goodput |
 | Out-of-order ratio | `rcv_ooopack / data_segs_in` at close (Linux); out-of-order bytes over received bytes (macOS) |
 | Window stuck | `rcv_space` unchanged for 2 s or more while data still arrived |
 | Queueing delay | 95th percentile of `rtt - min_rtt` |
@@ -27,7 +27,10 @@ metrics are absent. The rules treat an absent value as "no evidence".
 ## Connection classes
 
 Rules are tried in order; the first match wins. Rates are compared with the
-median of the connection's own batch.
+median of the connection's own batch. An upload runs alone, so it is compared
+with the fastest other upload of the run instead (another target, IP family
+or round). With no other upload there is nothing to compare it with, and it is
+never `crawl` or `slow`.
 
 | Class | Rule |
 | --- | --- |
@@ -153,15 +156,15 @@ matches gives the verdict. Verdicts that name the whole connection
 | --- | --- | --- | --- | --- |
 | 1 | 11, state flush | Every bad batch of the group is a flush: at least three connections were still open at the first reset and all of them were reset within 1 s (connections that had already finished do not count against it); or any reset in a run during which the gateway plugin saw a status change | Firewall | High for a full flush with a gateway change, else medium |
 | 2 | 4, bufferbloat | Every bad batch of the group was loaded, and the unloaded batches were clean. Needs some batches whose latency was measured and low to compare against | Local bottleneck | High |
-| 3 | 9, IPv6-only fault | Every bad batch was IPv6 and the IPv4 batches were clean | Local IPv6 setup or ISP IPv6 | High |
+| 3 | 9, IPv6-only fault | Every bad batch was IPv6, the IPv4 batches were clean, no other target was clean over IPv6, and at least half of the connections to the bad targets over IPv6 were bad. IPv6 that works to another server, or for most connections, is not a broken setup | Local IPv6 setup or ISP IPv6 | High |
 | 4 | 8, path MTU black hole | Connections stalled before a full-size segment, and 1472-byte DF pings lost at least 90% while 56-byte pings lost at most 10% | Path, often a firewall dropping ICMP | High |
-| 5 | 10, upload fault | Every bad batch was an upload with loss over 1%, and downloads were clean | ISP upstream or access line | Medium |
-| 6 | 12, connection-table limits | At least half the bad connections were measured connections that failed at connect, and at least one connection of the group opened and was healthy | ISP gateway or firewall | Medium |
+| 5 | 10, upload fault | Every bad batch was an upload with loss over 1%, and downloads were clean | ISP upstream or access line | Medium; low when the repeats of the upload were clean |
+| 6 | 12, connection-table limits | At least half the bad connections were measured connections that failed at connect, and at least one connection to the same target, over the same IP family, opened and was healthy | ISP gateway or firewall | Medium |
 | 7 | 2, access line degradation | Every group is bad, the controls included | ISP gateway, fiber or access network | High with optics below threshold, else medium |
 | 8 | 6, edge or origin slowness | At least half the bad connections were stalled or crawling downloads with an out-of-order ratio of 0.5% or less | CDN | Medium when other edges of the content network were clean, else low |
 | 9 | 7, server stall | At least half the bad connections were established and never received a first byte | Server | Medium; low when the re-tests did not show it again |
 | 10 | 13, LAN capture verdict | A WAN capture shows packets arriving intact at the router and going missing before this computer | This computer or its LAN segment | Medium |
-| 11 | 1, per-connection path fault | Not every group is bad, the bad connections average an out-of-order ratio over 2% that sets them apart from the healthy connections beside them (below), and 56-byte ping loss is at most 1% (or there is no ping data) | ISP network or ISP-to-CDN interconnect | See below |
+| 11 | 1, per-connection path fault | Not every group is bad, the bad connections average an out-of-order ratio over 2% that sets them apart from the healthy connections beside them or that a re-test to the same server repeated (below), and 56-byte ping loss is at most 1% (or there is no ping data) | ISP network or ISP-to-CDN interconnect | See below |
 | 12 | 0, unclassified | Nothing above matched | Unknown | Low |
 
 If no group had a bad batch but ping latency rose by a median of more than
@@ -194,13 +197,18 @@ as its healthy neighbours has shown no loss of its own, and nothing places
 the fault on the ISP's network.
 
 This has a limit. A slow connection has a small window, so real loss on it
-can give a lower ratio than a fast healthy neighbour shows. Such a fault is
-reported as pattern 0 until a re-test repeats it.
+can give a lower ratio than a fast healthy neighbour shows, and where the
+healthy ones show 50% or more no ratio could be twice theirs. Such a fault is
+reported as pattern 0 until a re-test to the same server (pinned to the edge,
+or from the same source port) has bad connections too. Then, when the
+independent test servers were clean, it is pattern 1 at low confidence.
 
 ### Confidence for pattern 1
 
 It starts at medium when a control group was clean, and at low when only
 other content networks were clean or nothing was. It also starts at low when
+only a re-test, and not the out-of-order ratio, set the bad connections apart,
+and when
 the independent test servers are themselves the affected group and other
 groups were clean: a test server can be slow by itself. Then:
 
@@ -241,7 +249,8 @@ plugin give the others.
 
 In patterns 1, 6, 7 and 0, the follow-up re-tests on the same path (pinned
 to the edge, other edges, fixed source port) lower the confidence one level
-when they ran at least eight connections and none was bad. The evidence then
+when they ran at least eight connections and none was bad. In pattern 10 two
+clean repeats of the upload do the same. The evidence then
 says "the re-tests did not show it again". A fault that picks a minority of
 connections can miss eight of them by chance, so this lowers the confidence
 and does not clear the fault. Re-tests over the other IP family or the
@@ -268,8 +277,13 @@ none was bad:
 | `other_edges` | A batch to the content network's other edge IPs | Whether the fault is confined to one edge |
 | `fixed_port` | Four connections, one after another, from the affected connection's local port to the same edge | A per-connection path fault follows the port; a line fault does not |
 | `family_swap` | A batch over the other IP family | Whether one family is affected |
+| `repeat` | For an upload, instead of the others: the same upload twice more, to the same server | Whether the upload is bad again |
 | `alt_path` | A batch from the `alt_path` source address, routed out the backup WAN | Clean results clear the host, the LAN and the target |
 | server ping | 56-byte pings to the affected edge IP for 8 s, five a second, with nothing else running | Whether packets to that server are lost with no load at all. The run's other pings go to fixed hosts and say nothing about it |
+
+They run in this order. The fixed-port repeats come before the other edges
+because they say more for less traffic, and a server that starts refusing
+requests partway takes the later tests away.
 
 Fixed-port repeats that cannot connect are not counted: reusing a port to
 the same server can be refused by a NAT or TIME_WAIT table, which says

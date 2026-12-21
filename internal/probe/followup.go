@@ -18,13 +18,17 @@ type FollowUpSpec struct {
 }
 
 // FollowUps runs the follow-up re-tests for one bad connection, in order:
-// edge pinning, the CDN's other edges, a fixed source port, a family swap
-// and the alternate path. It returns one result per test that ran and the
+// edge pinning, a fixed source port, the CDN's other edges, a family swap
+// and the alternate path. The fixed-port repeats come before the other
+// edges: they say more for less traffic, and a target that starts refusing
+// requests partway takes the later tests away. They do not come first,
+// because right after the batch the system may still hold the port. An upload is
+// simply repeated, twice. It returns one result per test that ran and the
 // batches, for display. Re-test connections carry Conn.Retest, so they never
 // count toward a verdict's bad shares.
 func (e *Env) FollowUps(ctx context.Context, s FollowUpSpec) ([]record.Retest, []*Batch) {
 	t := s.Target
-	if t.Kind != config.KindHTTPParallel || s.Conn == nil {
+	if t.Kind != config.KindHTTPParallel && t.Kind != config.KindUpload || s.Conn == nil {
 		return nil, nil
 	}
 	remote, err := netip.ParseAddrPort(s.Conn.Remote)
@@ -46,7 +50,12 @@ func (e *Env) FollowUps(ctx context.Context, s FollowUpSpec) ([]record.Retest, [
 			return
 		}
 		o.Retest = kind
-		b := e.RunParallel(ctx, t, fam, o)
+		var b *Batch
+		if t.Kind == config.KindUpload {
+			b = e.runUploads(ctx, t, fam, o)
+		} else {
+			b = e.RunParallel(ctx, t, fam, o)
+		}
 		if b == nil {
 			return
 		}
@@ -55,11 +64,17 @@ func (e *Env) FollowUps(ctx context.Context, s FollowUpSpec) ([]record.Retest, [
 		r.Source = s.Conn.Batch // the batch this follows up on
 		out = append(out, r)
 	}
+	if t.Kind == config.KindUpload {
+		// An upload is one connection: what there is to learn is whether the
+		// same one is bad again.
+		run(record.RetestRepeat, family, BatchOpts{PinIP: edge, Flows: 2}, "")
+		return out, batches
+	}
 	run(record.RetestEdgePin, family, BatchOpts{PinIP: edge}, "")
-	run(record.RetestOtherEdges, family, BatchOpts{ExcludeIP: edge}, "")
 	if localPort != 0 {
 		run(record.RetestFixedPort, family, BatchOpts{PinIP: edge, LocalPort: localPort, Flows: 4}, "")
 	}
+	run(record.RetestOtherEdges, family, BatchOpts{ExcludeIP: edge}, "")
 	other := "ipv6"
 	if family == "ipv6" {
 		other = "ipv4"

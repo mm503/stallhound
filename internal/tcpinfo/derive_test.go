@@ -195,3 +195,38 @@ func TestStallNeedsAnObservedStandstill(t *testing.T) {
 		}
 	}
 }
+
+// Where the kernel does not count acknowledged bytes (macOS), an upload's
+// progress is what went out for the first time. The probe's own counter
+// runs ahead of it by the socket buffer, and retransmissions are not
+// progress.
+func TestUploadProgressWithoutBytesAcked(t *testing.T) {
+	at := func(ms float64, app, sent, retrans uint64) Sample {
+		s := Sample{TMs: ms, AppTx: app}
+		s.Set(BytesSent, sent)
+		s.Set(BytesRetrans, retrans)
+		return s
+	}
+	series := []Sample{at(0, 0, 0, 0), at(100, 4e6, 1e6, 0), at(900, 4e6, 1.5e6, 0.5e6), at(1000, 4e6, 4.5e6, 0.5e6)}
+	m := Derive(series, true)
+	if m.LongestStallMs != 800 || m.ProgressBytes != 4e6 {
+		t.Errorf("stall %.0f ms, progress %d; want 800 ms while only retransmissions went out, and 4 MB", m.LongestStallMs, m.ProgressBytes)
+	}
+}
+
+// Delivered finds when an upload's data had gone out, whatever came later:
+// a flat wait, then the few bytes that close a TLS connection.
+func TestDelivered(t *testing.T) {
+	at := func(ms float64, acked uint64) Sample {
+		s := Sample{TMs: ms}
+		s.Set(BytesAcked, acked)
+		return s
+	}
+	series := []Sample{at(0, 0), at(100, 9e6), at(200, 20e6), at(1700, 20e6), at(1701, 20e6+31)}
+	if i := Delivered(series, true); i != 2 {
+		t.Errorf("Delivered = %d, want 2", i)
+	}
+	if i := Delivered(nil, true); i != -1 {
+		t.Errorf("Delivered of nothing = %d, want -1", i)
+	}
+}

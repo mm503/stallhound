@@ -97,10 +97,20 @@ type Conn struct {
 	// SelfLoad is the batch's own aggregate goodput as a share of WAN
 	// capacity; absent when the capacity is unknown.
 	SelfLoad *float64 `json:"self_load,omitempty"`
+	// Baseline is what a connection with no siblings is compared with: for
+	// an upload, the fastest other upload of the run. Nil when there is none.
+	Baseline *Baseline `json:"baseline,omitempty"`
 	// Retest names the follow-up test that made this connection; such
 	// connections do not count toward episodes.
 	Retest   string `json:"retest,omitempty"`
 	Evidence string `json:"evidence,omitempty"`
+}
+
+// Baseline is one transfer that others are compared with.
+type Baseline struct {
+	Target string  `json:"target"`
+	Family string  `json:"family"`
+	Mbps   float64 `json:"mbps"`
 }
 
 // Edge returns the remote IP without the port.
@@ -217,6 +227,7 @@ const (
 	RetestFixedPort  = "fixed_port"
 	RetestFamilySwap = "family_swap"
 	RetestAltPath    = "alt_path"
+	RetestRepeat     = "repeat" // the same upload again
 )
 
 // NDT summarises one M-Lab test from the server's side.

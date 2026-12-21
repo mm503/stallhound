@@ -45,23 +45,27 @@ named, plus one control and the ping targets when you named some.
 1. **Pre-flight.** Validate every HTTP target and family, dropping the ones
    that cannot be used (an HTTP error status, no Range support, an object
    shorter than the configured range) and saying why. A target that answers
-   429 or 403 goes on the refusal list and its other families are not asked. A network error during the check, such as a
+   429 or 403 goes on the refusal list and none of its families is tested.
+   When no target can be reached over an IP family, one note says that the
+   connection does not have it. A network error during the check, such as a
    transfer that breaks, may be the fault itself: that family is kept and
    probed, with a note. A `tcp_connect` check is skipped, with a note, in a
    family its host has no address in. Read the gateway and optics plugins.
    Ping each group's ping target for 3 seconds to get an idle baseline, at
    56 bytes and at 1472 bytes with Don't Fragment.
 2. **Batches.** One target at a time, so batches do not compete for the
-   link. Each batch has a ping to its group running alongside, which gives
+   link: the downloads, then the uploads. Each batch has a ping to its group running alongside, which gives
    the loaded latency. `tcp_connect` checks run alongside the first
-   download batch. With `--repeat`, the targets are cycled and repeats of
+   download batch. With `--repeat`, each round runs the downloads and the
+   uploads, and repeats of
    one target are at least `--every` apart. A target that answers 429 or 403
    is skipped for the rest of the run.
-3. **Upload, long and NDT.** The upload batch, then the `http_long` transfer
+3. **Long and NDT.** The `http_long` transfer
    with `--long` and the M-Lab test with `--ndt7`.
    Then, when `context.wan_capacity_mbps` is not set, the line speed is
    estimated from the download batches and they are re-classified (see
-   [Diagnosis](diagnosis.md#a-batch-that-fills-the-wan-by-itself)).
+   [Diagnosis](diagnosis.md#a-batch-that-fills-the-wan-by-itself)). Each upload
+   is compared with the fastest other one and re-classified too.
 4. **Follow-ups.** For the two targets with the most bad or reset connections:
    re-tests, a ping to the affected server, a traceroute when raw sockets
    are available, and the capture comparison. See [Using stallhound](usage.md#follow-up-tests).

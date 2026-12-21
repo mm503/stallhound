@@ -112,7 +112,7 @@ target came from.
 | --- | --- | --- |
 | `http_parallel` | One batch per target and family, `--repeat` times | `flows` connections, each a Range request for the first `range` bytes, spread across the resolved edge IPs |
 | `http_long` | With `--long` | One connection held for `duration` at `rate_mbps` |
-| `upload` | After the downloads, unless `--no-up` | HTTP POST of `size` bytes to a sink |
+| `upload` | After the downloads of each round, `--repeat` times, unless `--no-up` | HTTP POST of `size` bytes to a sink |
 | `ndt7` | With `--ndt7` | M-Lab NDT download and upload. The run prints the speeds; the server's retransmission ratio is measured but not used in the verdict |
 | `icmp` | Before and during the batches of its `group` | Echo at 56 and 1472 bytes (1452 over IPv6), Don't Fragment set on the large size. Gives the idle baseline, then the latency and loss under load |
 | `tcp_connect` | Once per family, alongside the first download batch | Full TCP connect, plus TLS where applicable |

@@ -53,10 +53,17 @@ func queueP95(series []Sample, minOf func(*Sample) (uint64, bool)) *float64 {
 }
 
 // progress is the byte counter that should keep growing during a transfer.
+// An upload's is what the server acknowledged. macOS does not report that:
+// there it is what was sent for the first time, since what the probe wrote
+// runs ahead of the network by the size of the socket buffer.
 func progress(s *Sample, upload bool) uint64 {
 	if upload {
 		if v, ok := s.Get(BytesAcked); ok {
 			return v
+		}
+		if v, ok := s.Get(BytesSent); ok {
+			re, _ := s.Get(BytesRetrans)
+			return v - min(v, re)
 		}
 		return s.AppTx
 	}
@@ -64,6 +71,34 @@ func progress(s *Sample, upload bool) uint64 {
 		return v
 	}
 	return s.AppRx
+}
+
+// KernelUpload reports whether the kernel counted the upload's progress; if
+// not, only the probe's own writes are known.
+func KernelUpload(s *Sample) bool {
+	_, acked := s.Get(BytesAcked)
+	_, sent := s.Get(BytesSent)
+	return acked || sent
+}
+
+// closingBytes is more than a TLS closing alert takes: growth this small at
+// the very end of a series is the connection closing, not data.
+const closingBytes = 512
+
+// Delivered is the index of the first sample by which all of the transfer's
+// data had moved, or -1 for an empty series. The samples after it hold only
+// the wait for the other side's answer and the close.
+func Delivered(series []Sample, upload bool) int {
+	if len(series) == 0 {
+		return -1
+	}
+	end := progress(&series[len(series)-1], upload)
+	for i := range series {
+		if progress(&series[i], upload)+closingBytes >= end {
+			return i
+		}
+	}
+	return len(series) - 1
 }
 
 // Derive computes the metrics of one connection. The series runs from dial

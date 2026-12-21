@@ -119,3 +119,24 @@ func TestNDTNoteNamesAFailedDirection(t *testing.T) {
 		}
 	}
 }
+
+// An upload fault names the upload to repeat, and a target that is refusing
+// requests is not to be repeated at once.
+func TestNextStepsForAnUploadAndARefusal(t *testing.T) {
+	up := nextBatch("cloudflare-up", "cloudflare", "", record.ClassLossy)
+	up.Target.Kind = config.KindUpload
+	rep := &Report{Options: DefaultOptions(), Batches: []*probe.Batch{up}}
+	rep.Result.Verdicts = []assess.Verdict{{Pattern: 10, Confidence: assess.Medium, Groups: []string{"cloudflare"}}}
+	if got, want := nextSteps(rep, true), []string{"stallhound check --repeat 10 cloudflare-up"}; !slices.Equal(got, want) {
+		t.Errorf("next steps = %q, want %q", got, want)
+	}
+	if rep.WaitFor != "" {
+		t.Errorf("WaitFor = %q with nothing refused", rep.WaitFor)
+	}
+	again := nextBatch("cloudflare-up", "cloudflare", record.RetestRepeat, record.ClassFailed)
+	again.Refused = 429
+	rep.Batches = append(rep.Batches, again)
+	if nextSteps(rep, true); rep.WaitFor != "cloudflare-up" {
+		t.Errorf("WaitFor = %q; want the target that refused", rep.WaitFor)
+	}
+}
