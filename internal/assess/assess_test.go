@@ -430,6 +430,27 @@ func TestFixedPortWithEveryConnectionBad(t *testing.T) {
 	}
 }
 
+// Clean repeats from the bad connection's own port do not support a fault
+// fixed to that connection's route, and the evidence says so. Four of them
+// are too few to change the confidence. Mixed repeats only give the count.
+func TestCleanFixedPortIsNotSupport(t *testing.T) {
+	const against = "which counts against a fault fixed to that connection's route"
+	for _, c := range []struct {
+		bad  int
+		want string
+	}{
+		{0, "same source port: none of the 4 repeats from port 47008 were bad, " + against + ": it may come and go, or show only while transfers run in parallel"},
+		{1, "same source port: 1 of 4 repeats from port 47008 were bad"},
+	} {
+		r := motivating()
+		r.Retests = []record.Retest{{Kind: record.RetestFixedPort, Group: "fastly", LocalPort: 47008, Total: 4, Bad: c.bad}}
+		v := expect(t, assess.Assess(r, th), 1, assess.SegISPOrInterconnect, assess.Medium)
+		if !slices.Contains(v.Evidence, c.want) {
+			t.Errorf("%d bad: want %q in %v", c.bad, c.want, v.Evidence)
+		}
+	}
+}
+
 // The run's pings go to fixed hosts, not to the affected server. A ping to
 // the server itself says whether packets to it are lost with no load at
 // all, and the evidence sets it next to the pings to other hosts.
