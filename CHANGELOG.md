@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.2.5](https://github.com/mm503/stallhound/compare/v0.2.4...v0.2.5) (2026-12-22)
+
+
+### Bug Fixes
+
+* say that a clean same-port re-test does not support a per-connection fault ([#26](https://github.com/mm503/stallhound/issues/26)) ([b1b5eb5](https://github.com/mm503/stallhound/commit/b1b5eb5391888b1cb8e43755a5273832b613b40f))
+
 ## [0.2.4](https://github.com/mm503/stallhound/compare/v0.2.3...v0.2.4) (2026-12-21)
 
 
