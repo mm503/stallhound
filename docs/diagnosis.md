@@ -218,6 +218,10 @@ groups were clean: a test server can be slow by itself. Then:
   flow's hash. When every connection to it was bad, the repeats cannot show
   that; they show the fault without parallel load, so the batch's own
   congestion is not the cause. At least three repeats must have connected.
+  When none of the repeats was bad, the evidence says that this counts against
+  a fault fixed to that connection's route: it may come and go, or show only
+  while transfers run in parallel. Those few repeats do not lower the
+  confidence by themselves.
 - An alternate-path re-test of at least four connections that was clean
   through the backup WAN raises it one level; one that was also bad lowers it
   one level.

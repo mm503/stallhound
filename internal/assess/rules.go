@@ -679,6 +679,9 @@ func (s *state) diagnose(group string) Verdict {
 			case r.Bad == r.Total:
 				conf = raise(conf, 1)
 				ev = append(ev, fmt.Sprintf("same source port: all %d repeats from port %d were bad, so the fault follows the flow's hash", r.Total, r.LocalPort))
+			case r.Bad == 0:
+				// Too few to lower the confidence, but no support either.
+				ev = append(ev, fmt.Sprintf("same source port: none of the %d repeats from port %d were bad, which counts against a fault fixed to that connection's route: it may come and go, or show only while transfers run in parallel", r.Total, r.LocalPort))
 			default:
 				ev = append(ev, fmt.Sprintf("same source port: %d of %d repeats from port %d were bad", r.Bad, r.Total, r.LocalPort))
 			}
