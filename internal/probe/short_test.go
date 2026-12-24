@@ -235,6 +235,23 @@ func TestShortOverBothLines(t *testing.T) {
 	}
 }
 
+// A first proof that showed nothing saw no line before the check, so replies
+// that then share an address are not a change of lines.
+func TestShortBackupOnOneLineAfterAFailedProof(t *testing.T) {
+	srv := page(t, func(n int32, w http.ResponseWriter) bool {
+		if n == 2 { // the line proof's first request
+			w.WriteHeader(http.StatusInternalServerError)
+		}
+		return n == 2
+	})
+	e, tg := shortEnv(t, srv.URL, 10)
+	backup := &Backup{Server: netip.MustParseAddr("127.0.0.1"), TraceURL: srv.URL}
+	res, err := e.RunShort(context.Background(), tg, "ipv4", backup, nil)
+	if err != nil || len(res.Lines) != 1 || res.BackupDropped != sameLine {
+		t.Fatalf("result = %+v, %v; want the main line only, and %q", res, err, sameLine)
+	}
+}
+
 func TestShortBackupIsDropped(t *testing.T) {
 	const a, b = "203.0.113.7", "198.51.100.9"
 	for name, c := range map[string]struct {

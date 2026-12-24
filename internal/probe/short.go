@@ -117,9 +117,10 @@ func compareLines(main, backup *shortLine) string {
 // RunShort makes t.Requests small requests at t.Rate a second, each on a
 // connection of its own, and counts the slow ones. A slow request does not
 // hold up the next. With b, it makes as many over the second line, taking
-// turns, so both lines see the same conditions. progress, when not nil, is told after each request; it
-// is called from several goroutines. The error says why the check could not
-// run; a check cut short by ctx returns ctx's error and no result.
+// turns, so both lines see the same conditions. progress, when not nil, is
+// told after each request; it is called from several goroutines. The error
+// says why the check could not run; a check cut short by ctx returns ctx's
+// error and no result.
 func (e *Env) RunShort(ctx context.Context, t *config.Target, family string, b *Backup, progress func(backup bool, done, total int)) (*ShortResult, error) {
 	p, err := e.prepare(ctx, t, family)
 	if err != nil {
@@ -137,8 +138,9 @@ func (e *Env) RunShort(ctx context.Context, t *config.Target, family string, b *
 	}
 	out := &ShortResult{}
 	lines := []*shortLine{{ips: p.ips}}
+	var before string // the line proof made ahead of the requests
 	if b != nil && b.Family() == family {
-		if e.lineProof(ctx, b) == record.LineSame {
+		if before = e.lineProof(ctx, b); before == record.LineSame {
 			out.BackupDropped = sameLine
 		} else {
 			l := &shortLine{backup: true, ips: p.ips, dial: DialOpts{SourceIP: b.SourceIP}}
@@ -159,8 +161,8 @@ func (e *Env) RunShort(ctx context.Context, t *config.Target, family string, b *
 	defer tick.Stop()
 	var wg sync.WaitGroup
 	for i := range total {
-		// Request 0 waits for a tick too: the preparing request was just
-		// sent, and without this the first second would carry one more.
+		// Request 0 waits for a tick too, so the ticker spaces it from the
+		// preparing requests.
 		select {
 		case <-tick.C:
 		case <-ctx.Done():
@@ -197,8 +199,10 @@ func (e *Env) RunShort(ctx context.Context, t *config.Target, family string, b *
 	switch proof := compareLines(main, backup); {
 	case backup.refusal() != 0:
 		out.BackupDropped = fmt.Sprintf("the server refused a request with HTTP %d", backup.refusal())
-	case proof == record.LineSame:
+	case proof == record.LineSame && before == record.LineProven:
 		out.BackupDropped = "the router changed lines during the check: the server saw the same public address over both"
+	case proof == record.LineSame:
+		out.BackupDropped = sameLine
 	default:
 		r := backup.result(t, u.Hostname(), family)
 		r.Line = proof
