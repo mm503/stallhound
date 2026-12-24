@@ -1,6 +1,7 @@
 package probe
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -59,7 +60,8 @@ func (b *Backup) opts() BatchOpts {
 // config names no way for it. A reserved server address is asked for one
 // byte of the target first: the error is why it cannot serve it. That is
 // the address's fault and not the target's, so it never marks the target as
-// refused.
+// refused. An IP family that fails is reported only when no other one works,
+// and a target that does not resolve only when it was given an address.
 func (e *Env) FindBackup(ctx context.Context, t *config.Target) (*Backup, error) {
 	ap := e.Cfg.Plugins.AltPath
 	if ap == nil {
@@ -68,28 +70,46 @@ func (e *Env) FindBackup(ctx context.Context, t *config.Target) (*Backup, error)
 	if ap.SourceIP != "" {
 		return &Backup{SourceIP: ap.SourceIP, TraceURL: e.TraceURL}, nil
 	}
+	var failed error // the first family's failure
 	for _, family := range t.Families {
+		address := func(link string) (*url.URL, netip.Addr, bool) {
+			u, err := url.Parse(link)
+			if err != nil {
+				return nil, netip.Addr{}, false
+			}
+			a, ok := ap.Address(u.Hostname())
+			return u, a, ok && a.Is4() == (family == "ipv4")
+		}
 		if !slices.ContainsFunc(ap.Reserved(), func(a netip.Addr) bool { return a.Is4() == (family == "ipv4") }) {
 			continue
 		}
 		final, hdr, err := e.resolveURL(ctx, t, family)
 		if err != nil {
-			return nil, err
+			if _, _, ok := address(t.URL); ok {
+				failed = cmp.Or(failed, withoutURL(err))
+			}
+			continue
 		}
-		u, err := url.Parse(final)
-		if err != nil {
-			return nil, err
-		}
-		server, ok := ap.Address(u.Hostname())
-		if !ok || server.Is4() != (family == "ipv4") {
+		u, server, ok := address(final)
+		if !ok {
 			continue
 		}
 		if err := e.checkServer(ctx, final, hdr, server); err != nil {
-			return nil, fmt.Errorf("%s cannot serve %s: %w", server, u.Hostname(), err)
+			failed = cmp.Or(failed, fmt.Errorf("%s cannot serve %s: %w", server, u.Hostname(), err))
+			continue
 		}
 		return &Backup{Server: server, TraceURL: u.Scheme + "://" + u.Host + "/cdn-cgi/trace"}, nil
 	}
-	return nil, nil
+	return nil, failed
+}
+
+// withoutURL is a request's error without the URL, which may carry a token.
+func withoutURL(err error) error {
+	var ue *url.Error
+	if errors.As(err, &ue) {
+		return ue.Err
+	}
+	return err
 }
 
 // checkServer asks server for the first byte of link.
@@ -103,11 +123,7 @@ func (e *Env) checkServer(ctx context.Context, link string, hdr http.Header, ser
 	req.Header.Set("Range", "bytes=0-0")
 	resp, err := pinnedClient(server, "", nil).Do(req)
 	if err != nil {
-		var ue *url.Error
-		if errors.As(err, &ue) {
-			err = ue.Err // the URL is known, and may carry a token
-		}
-		return err
+		return withoutURL(err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusPartialContent {

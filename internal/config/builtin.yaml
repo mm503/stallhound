@@ -15,8 +15,8 @@ targets:
   - {name: hetzner-ash, group: control, kind: http_parallel, url: "https://ash-speed.hetzner.com/1GB.bin", flows: 2}
   # Runs only with --long.
   - {name: leaseweb-long, group: control, kind: http_long, url: "http://speedtest.dal13.us.leaseweb.net/10000mb.bin", families: [ipv4]}
-  # Runs only with --short: many small requests, to find a few percent that
-  # are delayed. The page reports the public address a request came from,
+  # Runs only with --short or when named: many small requests, to find a few
+  # percent that are delayed. The page reports the public address a request came from,
   # which shows the internet line it used.
   - {name: cloudflare-short, group: cloudflare, kind: http_short, url: "https://speed.cloudflare.com/cdn-cgi/trace", families: [ipv4]}
   # Reachability.

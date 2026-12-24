@@ -10,6 +10,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/mm503/stallhound/internal/config"
 	"github.com/mm503/stallhound/internal/record"
 )
 
@@ -167,6 +168,45 @@ func TestFindBackupWithoutAWay(t *testing.T) {
 	if b, err := e.FindBackup(context.Background(), e.Cfg.Target("lo")); b != nil || err != nil {
 		t.Errorf("another name's address: %+v, %v", b, err)
 	}
+}
+
+// A target that does not resolve is reported only when it was given an
+// address, and without the URL that failed: a redirect may carry a signature.
+func TestFindBackupOfATargetThatDoesNotResolve(t *testing.T) {
+	srv := httptest.NewServer(http.RedirectHandler("http://127.0.0.1:1/f?sig=secret", http.StatusFound))
+	t.Cleanup(srv.Close)
+	e := testEnv(t, fmt.Sprintf("  - {name: lo, kind: http_parallel, url: %q, families: [ipv4]}\nplugins: {alt_path: {addresses: {other.example: 192.0.2.1}}}\n", srv.URL))
+	if b, err := e.FindBackup(context.Background(), e.Cfg.Target("lo")); b != nil || err != nil {
+		t.Errorf("not configured: %+v, %v; want neither", b, err)
+	}
+	e = addressEnv(t, srv)
+	b, err := e.FindBackup(context.Background(), e.Cfg.Target("lo"))
+	if b != nil || err == nil || !strings.Contains(err.Error(), "127.0.0.1:1") || strings.Contains(err.Error(), "/f") || strings.Contains(err.Error(), "secret") {
+		t.Errorf("configured: %+v, %v; want the reason without the URL", b, err)
+	}
+}
+
+// One IP family that fails does not hide a backup over the other: the server
+// listens on 127.0.0.1 only.
+func TestFindBackupTriesTheOtherFamily(t *testing.T) {
+	e := addressEnv(t, rangeServer(t))
+	e.Cfg.Plugins.AltPath = altPath(t, "{localhost: 127.0.0.1, other.example: '2001:db8::1'}")
+	tg := *e.Cfg.Target("lo")
+	tg.Families = []string{"ipv6", "ipv4"}
+	b, err := e.FindBackup(context.Background(), &tg)
+	if err != nil || b == nil || b.Family() != "ipv4" {
+		t.Errorf("backup = %+v, %v; want the one over IPv4", b, err)
+	}
+}
+
+// altPath parses an addresses setting.
+func altPath(t *testing.T, addresses string) *config.AltPath {
+	t.Helper()
+	c, err := config.Parse([]byte("plugins: {alt_path: {addresses: " + addresses + "}}"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return c.Plugins.AltPath
 }
 
 // A re-test to a reserved address says which address it used.
