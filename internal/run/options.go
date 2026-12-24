@@ -21,6 +21,7 @@ type Options struct {
 	Upload    bool
 	Long      bool
 	NDT7      bool
+	Short     bool // many small requests, to find a few percent that are delayed
 	FollowUps bool
 	Controls  bool   // add a control target when targets are named
 	Pcap      string // save captured probe packets here

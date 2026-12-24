@@ -13,14 +13,14 @@ import (
 // Plan is what one run will probe, in run order. Targets are copies with
 // the options applied; the config is not changed.
 type Plan struct {
-	Downloads, Uploads, Longs, Connects, Pings, NDT7 []*config.Target
+	Downloads, Uploads, Longs, Shorts, Connects, Pings, NDT7 []*config.Target
 }
 
 // MakePlan picks the targets. With no arguments: every configured target,
-// with --long and --ndt7 adding those kinds. With arguments: the named
+// with --long, --short and --ndt7 adding those kinds. With arguments: the named
 // targets and URLs, one control download unless Controls is false, the
-// ping targets, which give the latency baseline, and again what --long and
-// --ndt7 ask for.
+// ping targets, which give the latency baseline, and again what --long,
+// --short and --ndt7 ask for.
 func MakePlan(cfg *config.Config, o Options) (Plan, error) {
 	var p Plan
 	picked := map[string]bool{}
@@ -47,6 +47,8 @@ func MakePlan(cfg *config.Config, o Options) (Plan, error) {
 			p.Uploads = append(p.Uploads, &c)
 		case config.KindHTTPLong:
 			p.Longs = append(p.Longs, &c)
+		case config.KindHTTPShort:
+			p.Shorts = append(p.Shorts, &c)
 		case config.KindTCPConnect:
 			p.Connects = append(p.Connects, &c)
 		case config.KindICMP:
@@ -60,6 +62,7 @@ func MakePlan(cfg *config.Config, o Options) (Plan, error) {
 			t := &cfg.Targets[i]
 			switch {
 			case t.Kind == config.KindHTTPLong && !o.Long,
+				t.Kind == config.KindHTTPShort && !o.Short,
 				t.Kind == config.KindNDT7 && !o.NDT7,
 				t.Kind == config.KindUpload && !o.Upload:
 				continue
@@ -105,6 +108,7 @@ func MakePlan(cfg *config.Config, o Options) (Plan, error) {
 		case t.Kind == config.KindICMP,
 			// Asked for by flag, so they run beside named targets too.
 			t.Kind == config.KindHTTPLong && o.Long,
+			t.Kind == config.KindHTTPShort && o.Short,
 			t.Kind == config.KindNDT7 && o.NDT7:
 			pick(t)
 		}

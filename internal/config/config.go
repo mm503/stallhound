@@ -100,6 +100,7 @@ const (
 	KindNDT7         = "ndt7"
 	KindICMP         = "icmp"
 	KindTCPConnect   = "tcp_connect"
+	KindHTTPShort    = "http_short"
 )
 
 // ControlGroup is the group name of the non-CDN control targets.
@@ -152,8 +153,11 @@ type Target struct {
 	Timeout  Duration `yaml:"timeout"`
 	Duration Duration `yaml:"duration"`
 	RateMbps float64  `yaml:"rate_mbps"`
-	// Rate is ICMP packets per second for this target, across both sizes.
+	// Rate is, per second, the ICMP packets of this target across both sizes,
+	// or the requests of an http_short one across both internet lines.
 	Rate float64 `yaml:"rate"`
+	// Requests is how many requests http_short makes over each line.
+	Requests int `yaml:"requests"`
 	// TLS forces or disables the TLS handshake for tcp_connect; by default it
 	// is done on port 443.
 	TLS *bool `yaml:"tls"`
@@ -277,6 +281,10 @@ func (t *Target) applyDefaults() {
 		def(&t.Group, "mlab")
 	case KindICMP:
 		defN(&t.Rate, 5)
+	case KindHTTPShort:
+		defN(&t.Requests, 200)
+		defN(&t.Rate, 5)
+		defN(&t.Timeout, Duration(5*time.Second))
 	case KindTCPConnect:
 		defN(&t.Timeout, Duration(5*time.Second))
 		def(&t.Group, "service")
@@ -441,7 +449,7 @@ func (c *Config) validate() error {
 		}
 		seen[t.Name] = true
 		switch t.Kind {
-		case KindHTTPParallel, KindHTTPLong, KindUpload:
+		case KindHTTPParallel, KindHTTPLong, KindUpload, KindHTTPShort:
 			if !strings.HasPrefix(t.URL, "http://") && !strings.HasPrefix(t.URL, "https://") {
 				return fmt.Errorf("target %s: url must be http or https", t.Name)
 			}
@@ -491,6 +499,12 @@ const (
 	maxSnapLen = 65535
 )
 
+// Bounds of http_short's requests.
+const (
+	minShortRequests = 100
+	maxShortRequests = 400
+)
+
 // checkRanges refuses counts, rates and durations that are zero or less
 // once the defaults are in: the probes use them as slice lengths, deadlines
 // and intervals. The upper limits are in RateLimitViolation.
@@ -514,6 +528,15 @@ func (t *Target) checkRanges() error {
 		return positive("duration", t.Duration)
 	case KindUpload, KindTCPConnect:
 		return positive("timeout", t.Timeout)
+	case KindHTTPShort:
+		// Fewer cannot tell a few percent of slow requests from none.
+		if t.Requests < minShortRequests {
+			return fmt.Errorf("requests %d: must be between %d and %d", t.Requests, minShortRequests, maxShortRequests)
+		}
+		if t.Rate <= 0 {
+			return fmt.Errorf("rate %g: must be above zero, and at most 5 per second", t.Rate)
+		}
+		return positive("timeout", t.Timeout)
 	case KindICMP:
 		if t.Rate <= 0 {
 			return fmt.Errorf("rate %g: must be above zero, and at most 5 per second", t.Rate)
@@ -530,6 +553,13 @@ func (t *Target) RateLimitViolation() string {
 	case KindICMP:
 		if t.Rate > 5 {
 			return fmt.Sprintf("icmp rate %.1f/s exceeds 5/s; resolvers and CDNs rate-limit faster probes", t.Rate)
+		}
+	case KindHTTPShort:
+		if t.Rate > 5 {
+			return fmt.Sprintf("%.1f requests/s exceeds 5/s; content networks rate-limit faster probes", t.Rate)
+		}
+		if t.Requests > maxShortRequests {
+			return fmt.Sprintf("%d requests exceeds %d per line; servers limit how often one address may ask", t.Requests, maxShortRequests)
 		}
 	case KindHTTPParallel:
 		if t.Flows > 16 {
