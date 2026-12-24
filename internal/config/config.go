@@ -201,10 +201,6 @@ type WANCapture struct {
 	Seconds   int    `yaml:"seconds"`
 }
 
-type AltPath struct {
-	SourceIP string `yaml:"source_ip"`
-}
-
 type Optics struct {
 	Kind string `yaml:"kind"`
 	URL  string `yaml:"url"`
@@ -418,8 +414,10 @@ func (c *Config) validate() error {
 		return err
 	}
 	c.Capture.PortLo, c.Capture.PortHi = lo, hi
-	if a := c.Plugins.AltPath; a != nil && net.ParseIP(a.SourceIP) == nil {
-		return fmt.Errorf("plugins.alt_path.source_ip %q is not an IP address", a.SourceIP)
+	if a := c.Plugins.AltPath; a != nil {
+		if err := a.check(); err != nil {
+			return err
+		}
 	}
 	if d := c.Sampling.TCPInfoInterval; d <= 0 {
 		return fmt.Errorf("sampling.tcp_info_interval %s: must be above zero", d.D())
@@ -472,6 +470,9 @@ func (c *Config) validate() error {
 			}
 		}
 		if err := t.checkRanges(); err != nil {
+			return fmt.Errorf("target %s: %w", t.Name, err)
+		}
+		if err := c.Plugins.AltPath.refuseReserved(t); err != nil {
 			return fmt.Errorf("target %s: %w", t.Name, err)
 		}
 		if t.Auth != "" && t.Auth != "ghcr_anonymous" {
@@ -566,6 +567,9 @@ func (c *Config) NewURLTarget(name, url string) (Target, error) {
 	}
 	t := Target{Name: name, Group: "adhoc", Kind: KindHTTPParallel, URL: url, Arg: url}
 	t.applyDefaults()
+	if err := c.Plugins.AltPath.refuseReserved(&t); err != nil {
+		return Target{}, err
+	}
 	if !c.IPv6Enabled() {
 		t.Families = []string{"ipv4"}
 	}
