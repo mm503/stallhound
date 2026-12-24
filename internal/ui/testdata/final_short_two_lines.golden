@@ -8,7 +8,7 @@ debian-fastly    5.94 Gbps  ok
 cloudflare-down  5.94 Gbps  ok
 leaseweb-dal     5.94 Gbps  ok
 
-Short requests   speed.cloudflare.com
+Short requests   1.1.1.1
   main line     400 sent   median 58 ms   slowest 1,480 ms   6 slow in 5 batches
   backup line   400 sent   median 71 ms   slowest 96 ms      0 slow
 

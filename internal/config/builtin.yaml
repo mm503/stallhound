@@ -16,9 +16,10 @@ targets:
   # Runs only with --long.
   - {name: leaseweb-long, group: control, kind: http_long, url: "http://speedtest.dal13.us.leaseweb.net/10000mb.bin", families: [ipv4]}
   # Runs only with --short or when named: many small requests, to find a few
-  # percent that are delayed. The page reports the public address a request came from,
-  # which shows the internet line it used.
-  - {name: cloudflare-short, group: cloudflare, kind: http_short, url: "https://speed.cloudflare.com/cdn-cgi/trace", families: [ipv4]}
+  # percent that are delayed. An address needs no lookup and follows the
+  # internet line the router has active. The page reports the public address a
+  # request came from, which shows the line it used.
+  - {name: cloudflare-short, group: cloudflare, kind: http_short, url: "https://1.1.1.1/cdn-cgi/trace", families: [ipv4]}
   # Reachability.
   - {name: github-ssh, kind: tcp_connect, addr: "github.com:22"}
   - {name: ghcr-tls, kind: tcp_connect, addr: "ghcr.io:443"}

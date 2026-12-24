@@ -17,13 +17,13 @@ terminal it also asks before it starts (see
 [Questions before the run](#questions-before-the-run)).
 
 If downloads are fine but pages and small requests sometimes hang for a moment,
-add `--short`. It makes 400 small requests to Cloudflare, ten at the same time
-every second, and counts the slow ones. That adds about 40 seconds. With a
-[second internet line](configuration.md#a-second-internet-line) set up, it tests
-both lines, taking turns every second, in about 80 seconds, and says whether the delays
-follow the line. With `addresses`, it tests both only when
-`speed.cloudflare.com` has an entry. To run only that check, use
-`stallhound --short --no-controls cloudflare-short`.
+add `--short`. It makes 400 small requests to Cloudflare at `1.1.1.1`, ten at the
+same time every second, and counts the slow ones. That adds about 40 seconds. To
+run only that check, use `stallhound --short --no-controls cloudflare-short`.
+
+With two internet lines, that check tests the one your router has active. To
+test both in one run and see whether the delays follow the line, see
+[Short requests over both lines](configuration.md#short-requests-over-both-lines).
 
 A default run moves about 2 GB. Use `--size 5MiB` or `-n 4` on a slow or
 metered connection.
@@ -238,7 +238,8 @@ network, which the ISP can look into.
   prints its speeds, but nothing from the server's side is used in the
   verdict.
 - Anything the plugins would show on hardware this project has not tried:
-  `wan_capture`, `gateway`, `optics` and `alt_path` have not been checked
+  `wan_capture`, `gateway`, `optics` and, except for short requests with
+  `addresses`, `alt_path` have not been checked
   against a real router or gateway, nor have IPv6, the macOS packet capture
   and the macOS Don't Fragment ping.
 - Your Wi-Fi. If the link is Wi-Fi, a fault may be in it, and stallhound
