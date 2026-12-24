@@ -598,7 +598,8 @@ func TestUploadFollowUp(t *testing.T) {
 	e := testEnv(t, "  - {name: up, group: g, kind: upload, url: \""+srv.URL+"\", size: 1MiB, families: [ipv4]}\n")
 	e.UpBaseline = &record.Baseline{Target: "up", Family: "ipv6", Mbps: 1e9} // nothing on loopback comes near it
 	bad := &record.Conn{Batch: "b-1", Target: "up", Group: "g", Family: "ipv4", Remote: srv.Listener.Addr().String(), Local: "127.0.0.1:47555"}
-	rs, bs := e.FollowUps(context.Background(), FollowUpSpec{Target: e.Cfg.Target("up"), Conn: bad})
+	res := e.FollowUps(context.Background(), FollowUpSpec{Target: e.Cfg.Target("up"), Conn: bad})
+	rs, bs := res.Retests, res.Batches
 	if len(rs) != 1 || len(bs) != 1 || rs[0].Kind != record.RetestRepeat || posts.Load() != 2 {
 		t.Fatalf("re-tests %+v, %d posts; want the upload repeated twice", rs, posts.Load())
 	}

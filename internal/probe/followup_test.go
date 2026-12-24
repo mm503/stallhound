@@ -32,7 +32,8 @@ func TestFollowUpsOnOneEdge(t *testing.T) {
 	tgt := e.Cfg.Target("lo")
 	bad := &record.Conn{Batch: "b-0007", Target: "lo", Group: "g", Family: "ipv4", Remote: srv.Listener.Addr().String(), Local: "127.0.0.1:47555"}
 
-	rs, bs := e.FollowUps(context.Background(), FollowUpSpec{Target: tgt, Conn: bad})
+	res := e.FollowUps(context.Background(), FollowUpSpec{Target: tgt, Conn: bad})
+	rs, bs := res.Retests, res.Batches
 
 	var kinds []string
 	for _, r := range rs {

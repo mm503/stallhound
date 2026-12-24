@@ -139,19 +139,20 @@ func (r *Runner) followUp(ctx context.Context, st *runState, t *config.Target, c
 		}
 	}
 	since := time.Now()
-	retests, batches := r.Env.FollowUps(ctx, probe.FollowUpSpec{Target: t, Conn: c, AltPath: r.Cfg.Plugins.AltPath})
+	backup, _ := r.Env.FindBackup(ctx, t)
+	res := r.Env.FollowUps(ctx, probe.FollowUpSpec{Target: t, Conn: c, Backup: backup})
 	if ctx.Err() != nil {
 		return // cut short by Ctrl-C: says nothing about the path
 	}
 	// FollowUps returns one re-test per batch, in step. A re-test the target
 	// refused with 429 or 403, or one that could not be prepared, says
 	// nothing about the path: its batch is shown, but the re-test does not
-	// count.
-	for i, b := range batches {
+	// count. Nor does a backup re-test that used the main line after all.
+	for i, b := range res.Batches {
 		st.mu.Lock()
 		st.rep.Batches = append(st.rep.Batches, b)
-		if b.Refused == 0 && b.SetupErr == "" && i < len(retests) {
-			st.rep.Retests = append(st.rep.Retests, retests[i])
+		if b.Refused == 0 && b.SetupErr == "" && b.Line != record.LineSame {
+			st.rep.Retests = append(st.rep.Retests, res.Retests[i])
 		}
 		st.mu.Unlock()
 		st.emit(BatchDone{Batch: b})
@@ -159,6 +160,9 @@ func (r *Runner) followUp(ctx context.Context, st *runState, t *config.Target, c
 			st.note("%s refused a re-test with HTTP %d; that re-test is not counted, and %s is skipped for the rest of this run",
 				t.Name, b.Refused, t.Name)
 		}
+	}
+	if res.BackupDropped != "" {
+		st.skip("backup line re-test of "+t.Name, res.BackupDropped)
 	}
 	if _, refused := r.Env.Budget.Refused(t.Name); refused {
 		// It turned a re-test away: it gets no ping or traceroute either,

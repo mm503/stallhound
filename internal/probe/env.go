@@ -48,6 +48,9 @@ type Env struct {
 	// UpBaseline is the run's fastest upload, which repeats of an upload are
 	// compared with. The runner sets it once the uploads are done.
 	UpBaseline *record.Baseline
+	// TraceURL is a page that reports the public address a request came
+	// from. It shows whether two tests used two lines.
+	TraceURL string
 	// Watch, when set, is told about every flow connection as it opens.
 	// It is called from the flow's goroutine and must not block.
 	Watch func(FlowStart)
@@ -60,6 +63,7 @@ type Env struct {
 // NewEnv builds an Env with its helpers.
 func NewEnv(cfg *config.Config, version string, log *slog.Logger) *Env {
 	e := &Env{Cfg: cfg, Version: version, Log: log}
+	e.TraceURL = defaultTraceURL
 	e.Budget = NewBudget()
 	e.nextPort = cfg.Capture.PortLo + int(time.Now().UnixNano()%int64(cfg.Capture.PortHi-cfg.Capture.PortLo+1))
 	e.DNS = NewResolver(cfg.DNS.PublicResolver)
