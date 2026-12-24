@@ -157,8 +157,9 @@ as many ports as it makes requests: 800 by default with two lines.
 
 ## `plugins`
 
-All optional. Each depends on something outside this computer, and none has
-been checked against real hardware.
+All optional. Each depends on something outside this computer. Only `alt_path`
+has been checked against real hardware, and only for
+[short requests](#short-requests-over-both-lines).
 
 | Plugin | Keys | What it adds |
 | --- | --- | --- |
@@ -240,7 +241,40 @@ if you added one) for a moment and run it again: the backup result should be
 dropped as the same line. If it still counts, this blind spot applies to your
 line.
 
-This has not been tried with a real router and two lines.
+#### Short requests over both lines
+
+`stallhound --short` asks `https://1.1.1.1/cdn-cgi/trace`, which goes out
+whichever line the router has active. With `source_ip`, it also tests the backup
+line. With `addresses`, add a target whose server has one address for each line.
+`www.cloudflare.com` has two, `104.16.123.96` and `104.16.124.96`:
+
+```yaml
+targets:
+  - name: cloudflare-www
+    group: cloudflare
+    kind: http_short
+    url: https://www.cloudflare.com/cdn-cgi/trace
+    families: [ipv4]
+plugins:
+  alt_path:
+    addresses:
+      www.cloudflare.com: 104.16.124.96
+```
+
+Send `104.16.124.96` out the backup line on the router, as above. The main
+line's requests then use the other address, `104.16.123.96`. Add a route for that
+one too if the test should stay on the same line when the router switches over.
+"Main line" in the result then means the line that address uses, even while the
+router has the other one active.
+
+`stallhound --no-controls cloudflare-www` tests both lines in about 80 seconds,
+taking turns every second. With `--short` it runs the `1.1.1.1` check as well.
+
+This was tried on 2026-12-24 with two real lines behind pfSense, one of which
+delayed a few percent of small requests. stallhound found 5 slow requests of 400
+on that line and none on the other, and named the main line with medium
+confidence. The backup-line re-test of a bad download has not been tried with a
+real router yet.
 
 ## Keys that are refused
 

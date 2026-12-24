@@ -55,8 +55,8 @@ targets:
   #   flows: 10
   #   rate: 10
 
-# Optional plugins. Each one needs something outside this computer, and none
-# has been checked against real hardware yet.
+# Optional plugins. Each one needs something outside this computer. Only
+# alt_path has been checked against real hardware, and only for short requests.
 # plugins:
 #   wan_capture:                # tcpdump on the firewall's WAN port over SSH
 #     ssh: admin@pfsense.lan

@@ -160,7 +160,9 @@ func TestShortDefaults(t *testing.T) {
 		t.Fatal(err)
 	}
 	s := c.Target("cloudflare-short")
-	if s == nil || s.Kind != KindHTTPShort || s.Requests != 400 || s.Flows != 10 || s.Rate != 10 || s.Timeout.D() != 5*time.Second || strings.Join(s.Families, ",") != "ipv4" {
+	// An address and not a name: no lookup, and no server address that a router
+	// was told to send out one line. It follows the line the router has active.
+	if s == nil || s.URL != "https://1.1.1.1/cdn-cgi/trace" || s.Kind != KindHTTPShort || s.Requests != 400 || s.Flows != 10 || s.Rate != 10 || s.Timeout.D() != 5*time.Second || strings.Join(s.Families, ",") != "ipv4" {
 		t.Errorf("built-in short target = %+v", s)
 	}
 }

@@ -622,7 +622,7 @@ func shortReport(lines ...record.Short) *run.Report {
 	rep := report(false)
 	for i := range lines {
 		l := &lines[i]
-		l.Target, l.Host, l.Group, l.Family = "cloudflare-short", "speed.cloudflare.com", "cloudflare", cmp.Or(l.Family, "ipv4")
+		l.Target, l.Host, l.Group, l.Family = "cloudflare-short", "1.1.1.1", "cloudflare", cmp.Or(l.Family, "ipv4")
 	}
 	rep.Short = lines
 	var ab []assess.Batch

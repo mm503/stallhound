@@ -153,9 +153,10 @@ them. The Makefile injects the version at build time with
 
 ## Not verified against real hardware
 
-The `wan_capture`, `gateway`, `optics` and `alt_path` plugins, the `ndt7` probe
-and IPv6 paths have not been exercised against a real firewall or gateway, and
-`--short` over two real internet lines is unverified too. The macOS BPF capture
+The `wan_capture`, `gateway` and `optics` plugins, the `ndt7` probe and IPv6
+paths have not been exercised against a real firewall or gateway. `alt_path` has
+been, on 2026-12-24, only for `http_short` with `addresses` (two lines behind
+pfSense); its backup re-tests and `source_ip` have not. The macOS BPF capture
 (untested on Wi-Fi interfaces), the macOS Don't Fragment ping (untested against
 a real path-MTU black hole), the macOS out-of-order threshold and the Linux
 raw-ICMP path with `CAP_NET_RAW` have not been checked on real hardware either.
