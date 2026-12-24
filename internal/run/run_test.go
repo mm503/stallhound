@@ -141,7 +141,9 @@ func TestRunStuckConnection(t *testing.T) {
 			retest = b.Start
 		}
 	}
-	if gap := retest.Sub(first); gap < 15*time.Second {
+	// The run spaces them from just before a batch is prepared, and Start is
+	// just after, so the two can differ by a few milliseconds.
+	if gap := retest.Sub(first); gap < 15*time.Second-50*time.Millisecond {
 		t.Errorf("first re-test started %s after the batch; want at least 15s", gap)
 	}
 }
