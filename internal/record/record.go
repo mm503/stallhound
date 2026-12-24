@@ -242,6 +242,7 @@ const ShortSlowMs = 150
 // Short is the short-request check over one line.
 type Short struct {
 	Target string `json:"target"`
+	Host   string `json:"host"` // the server name asked
 	Group  string `json:"group"`
 	Family string `json:"family"`
 	// Backup says the requests were sent over the second line, and Line

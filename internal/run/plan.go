@@ -142,8 +142,8 @@ func applyOverrides(t *config.Target, o Options) {
 }
 
 func (p Plan) check() error {
-	if len(p.Downloads)+len(p.Uploads) == 0 {
-		return fmt.Errorf("nothing to probe: no download or upload target is left")
+	if len(p.Downloads)+len(p.Uploads)+len(p.Shorts) == 0 {
+		return fmt.Errorf("nothing to probe: no download, upload or short-request target is left")
 	}
 	return nil
 }

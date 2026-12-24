@@ -62,6 +62,7 @@ type Live struct {
 	mu      sync.Mutex // guards the rest, and serialises terminal writes
 	batches map[string]*liveBatch
 	order   []string
+	short   []run.ShortProgress // the running short-request check, one per line
 	drawn   int
 	asking  bool // a question waits for its answer: draw nothing under it
 	started bool
@@ -124,6 +125,13 @@ func (l *Live) Event(e run.Event) {
 		l.print(e)
 		return
 	}
+	switch e := e.(type) {
+	case run.ShortProgress:
+		l.progress(e) // drawn at the next tick
+		return
+	case run.ShortDone:
+		l.short = nil
+	}
 	l.drain()
 	l.erase()
 	l.print(e)
@@ -137,6 +145,17 @@ func (l *Live) Event(e run.Event) {
 		}
 	}
 	l.redraw(time.Now())
+}
+
+// progress keeps the furthest state of each line: requests end in any order.
+func (l *Live) progress(p run.ShortProgress) {
+	for i := range l.short {
+		if s := &l.short[i]; s.Target == p.Target && s.Backup == p.Backup {
+			s.Done = max(s.Done, p.Done)
+			return
+		}
+	}
+	l.short = append(l.short, p)
 }
 
 // print writes one event. A finished batch collapses to its summary line,
@@ -261,6 +280,10 @@ func (l *Live) redraw(now time.Time) {
 			fmt.Fprintln(l.w, row(f, now, l.width, l.pal))
 			n++
 		}
+	}
+	for _, p := range l.short {
+		fmt.Fprintln(l.w, truncate(progressRow(p), l.width))
+		n++
 	}
 	l.drawn = n
 }

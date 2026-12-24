@@ -156,7 +156,7 @@ func (r *Runner) Run(ctx context.Context, p Plan) *Report {
 	if r.Ask != nil && ctx.Err() == nil && len(p.Downloads) > 0 {
 		var names []string
 		code := 0
-		for _, ts := range [][]*config.Target{planned.Downloads, planned.Uploads, planned.Longs} {
+		for _, ts := range [][]*config.Target{planned.Downloads, planned.Uploads, planned.Longs, planned.Shorts} {
 			for _, t := range ts {
 				if c, ok := r.Env.Budget.Refused(t.Name); ok && !slices.Contains(names, t.Name) {
 					names = append(names, t.Name)
@@ -182,6 +182,8 @@ func (r *Runner) Run(ctx context.Context, p Plan) *Report {
 		r.findBackups(ctx, st, p.Downloads)
 	}
 
+	// Before the downloads: a full queue would delay these too.
+	r.shortRequests(ctx, st, p.Shorts)
 	r.rounds(ctx, st, p)
 	if len(p.Longs) > 0 && ctx.Err() == nil {
 		st.emit(Phase{"long downloads"})
@@ -229,13 +231,13 @@ func (r *Runner) Run(ctx context.Context, p Plan) *Report {
 		}
 	}
 	rep.Result = assess.Assess(assess.Run{Batches: st.batches, Connects: rep.Connects, Pings: st.pings,
-		ServerPings: rep.ServerPings, Retests: rep.Retests, Refused: refused, Captures: rep.Captures, OpticsRx: opticsRx, OpticsLow: opticsLow, Failover: failover},
+		ServerPings: rep.ServerPings, Retests: rep.Retests, Refused: refused, Captures: rep.Captures, OpticsRx: opticsRx, OpticsLow: opticsLow, Failover: failover, Short: rep.Short},
 		r.Cfg.Classify)
 	rep.Next = nextSteps(rep, r.Cap != nil)
 	rep.Bytes = r.Env.Budget.Used()
 	rep.Elapsed = time.Since(start)
 	rep.Interrupted = ctx.Err() != nil
-	rep.Assessed = len(st.batches)
+	rep.Assessed = len(st.batches) + len(rep.Short)
 	return rep
 }
 
@@ -301,7 +303,7 @@ func (r *Runner) validate(ctx context.Context, st *runState, p Plan) Plan {
 		}
 		return kept
 	}
-	p.Downloads, p.Uploads, p.Longs = check(p.Downloads), check(p.Uploads), check(p.Longs)
+	p.Downloads, p.Uploads, p.Longs, p.Shorts = check(p.Downloads), check(p.Uploads), check(p.Longs), check(p.Shorts)
 	noAddr := &familyCheck{lacking: map[string][]string{}, ok: map[string]bool{}}
 	p.Connects = r.connectFamilies(ctx, st, noAddr, p.Connects)
 	if ctx.Err() != nil {
@@ -453,6 +455,40 @@ func famName(f string) string {
 		return "IPv6"
 	}
 	return "IPv4"
+}
+
+// shortRequests runs the short-request checks, once per run however many
+// rounds there are.
+func (r *Runner) shortRequests(ctx context.Context, st *runState, ts []*config.Target) {
+	if len(ts) == 0 || ctx.Err() != nil {
+		return
+	}
+	st.emit(Phase{"short requests"})
+	for _, t := range ts {
+		for _, fam := range t.Families {
+			if ctx.Err() != nil || st.refused(t) {
+				break
+			}
+			res, err := r.Env.RunShort(ctx, t, fam, func(backup bool, done, total int) {
+				st.emit(ShortProgress{Target: t.Name, Backup: backup, Done: done, Total: total})
+			})
+			done := ShortDone{Target: t.Name}
+			switch {
+			case ctx.Err() != nil: // cut short by Ctrl-C: says nothing
+			case err != nil:
+				st.skip("short requests to "+t.Name, err.Error())
+			case res.Refused != 0:
+				r.Env.Budget.Refuse(t.Name, res.Refused)
+				if st.first("refused/" + t.Name) {
+					st.note("%s refused a short request with HTTP %d; the check stopped there and has no result", t.Name, res.Refused)
+				}
+			default:
+				done.Lines = res.Lines
+				st.rep.Short = append(st.rep.Short, res.Lines...)
+			}
+			st.emit(done)
+		}
+	}
 }
 
 // rounds runs every download and then every upload, over each family,
@@ -744,6 +780,13 @@ func nextSteps(rep *Report, capturing bool) []string {
 			surest = v
 		}
 	}
+	cmd := "stallhound check"
+	if rep.Options.Config != "" {
+		cmd += " --config " + shellQuote(rep.Options.Config)
+	}
+	if surest.Pattern == 14 {
+		return []string{cmd + " --short"} // more requests are what it takes
+	}
 	target, name := "", ""
 	for _, b := range rep.Batches {
 		if target != "" {
@@ -763,10 +806,6 @@ func nextSteps(rep *Report, capturing bool) []string {
 		if name != "" && b.Refused != 0 && !b.Backup && b.Target.Name == name {
 			rep.WaitFor = name
 		}
-	}
-	cmd := "stallhound check"
-	if rep.Options.Config != "" {
-		cmd += " --config " + shellQuote(rep.Options.Config)
 	}
 	var out []string
 	if !capturing {

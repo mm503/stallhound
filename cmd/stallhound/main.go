@@ -45,6 +45,8 @@ Check flags:
   --every DUR      gap between repeats of one target (default 30s, at least 15s)
   --no-up          skip the upload test
   --long           add a 60 s capped-rate transfer
+  --short          add many small requests, to find a few percent that are
+                   delayed (40 s; 80 s with a backup line)
   --ndt7           add an M-Lab NDT test
   --no-followup    skip the automatic follow-up tests
   --no-controls    do not add a control server when targets are named
@@ -120,6 +122,7 @@ func cmdCheck(args []string, stdout, stderr io.Writer) int {
 	fs.DurationVar(&o.Every, "every", 30*time.Second, "")
 	fs.BoolVar(&noUp, "no-up", false, "")
 	fs.BoolVar(&o.Long, "long", false, "")
+	fs.BoolVar(&o.Short, "short", false, "")
 	fs.BoolVar(&o.NDT7, "ndt7", false, "")
 	fs.BoolVar(&noFollow, "no-followup", false, "")
 	fs.BoolVar(&noControls, "no-controls", false, "")
@@ -343,6 +346,8 @@ func cmdTargets(args []string, stdout, stderr io.Writer) int {
 		switch t.Kind {
 		case config.KindHTTPLong:
 			when = " (--long)"
+		case config.KindHTTPShort:
+			when = " (--short)"
 		case config.KindNDT7:
 			when = " (--ndt7)"
 		}

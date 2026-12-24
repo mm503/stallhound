@@ -28,10 +28,26 @@ type Skipped struct{ What, Why string }
 // Note is a remark worth showing the user.
 type Note struct{ Text string }
 
-func (Phase) event()     {}
-func (BatchDone) event() {}
-func (Skipped) event()   {}
-func (Note) event()      {}
+// ShortProgress says how far the short-request check over one line is.
+type ShortProgress struct {
+	Target      string
+	Backup      bool
+	Done, Total int
+}
+
+// ShortDone ends a short-request check: its progress is over. Lines is empty
+// when it has no result.
+type ShortDone struct {
+	Target string
+	Lines  []record.Short
+}
+
+func (Phase) event()         {}
+func (BatchDone) event()     {}
+func (Skipped) event()       {}
+func (Note) event()          {}
+func (ShortProgress) event() {}
+func (ShortDone) event()     {}
 
 // Sink receives a run's events. It may be called from several goroutines.
 type Sink interface{ Event(Event) }
@@ -71,6 +87,7 @@ type Report struct {
 	Pings       map[string]*PingSummary // by batch ID
 	Connects    []*record.Conn
 	Retests     []record.Retest
+	Short       []record.Short      // the short-request check, one per line tested
 	ServerPings []assess.ServerPing // pings to the servers bad connections went to
 	Captures    []assess.Capture
 	Traces      []Trace
@@ -84,7 +101,7 @@ type Report struct {
 	// Declined is why the run stopped at a question, in words that follow
 	// "Stopped": the person chose not to go on. Nothing was tested.
 	Declined string
-	// Assessed is the number of batches the assessment used: finished,
-	// neither re-tests nor refused.
+	// Assessed is the number of results the assessment used: batches that
+	// finished, neither re-tests nor refused, and short-request checks.
 	Assessed int
 }
