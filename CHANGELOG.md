@@ -1,5 +1,33 @@
 # Changelog
 
+## [0.2.6](https://github.com/mm503/stallhound/compare/v0.2.5...v0.2.6) (2026-12-24)
+
+
+### Features
+
+* add --short, many small requests to find a few that are delayed ([adb562e](https://github.com/mm503/stallhound/commit/adb562ecf70d8d641dbd6be079b81aa3d78cae94))
+* add the http_short target kind ([d7b0f94](https://github.com/mm503/stallhound/commit/d7b0f941a7e4c8b57163bb10999525f6104e3939))
+* judge delayed short requests ([98d4e45](https://github.com/mm503/stallhound/commit/98d4e457ed6ef7e5340e0c24e916bff1da68a2db))
+* keep addresses reserved for the backup line out of normal tests ([c2a9eaf](https://github.com/mm503/stallhound/commit/c2a9eafeb366bf00de809ce2327c3a8d8e8b4bf8))
+* let alt_path name server addresses for the backup line ([eae195f](https://github.com/mm503/stallhound/commit/eae195f2e3c4434a4d650f13a4dcb43b673fd394))
+* re-test over the backup line at a reserved server address ([331945a](https://github.com/mm503/stallhound/commit/331945a7d512bef7fbf6bcf34cc561815d22998d))
+* run the short-request check over both internet lines ([8af8c37](https://github.com/mm503/stallhound/commit/8af8c376a258b6d9c55f1259ec5ff936f70577b8))
+* show which line a backup re-test used ([36bde7d](https://github.com/mm503/stallhound/commit/36bde7d90bf6cedb4c819d01b4f778be97476849))
+
+
+### Bug Fixes
+
+* count a backup-line re-test only when it was shown to use the other line ([c3287d7](https://github.com/mm503/stallhound/commit/c3287d737252ba9f5ce66fc271f4974456f879f4))
+* do not count an unproven backup re-test as a repeat ([8eef28e](https://github.com/mm503/stallhound/commit/8eef28e789c79c4569c89fb8b0d6c35f2943044f))
+* do not judge a backup re-test by the main line's speed ([f6df615](https://github.com/mm503/stallhound/commit/f6df615fb3df0f884e5069fca0de6c3d6e41be13))
+* keep absent short-request times absent and honour an early refusal ([5494889](https://github.com/mm503/stallhound/commit/5494889f7bd02f7d0e54276742572d70cce0a24b))
+* let a backup re-test that counts outweigh a later one that does not ([220f09b](https://github.com/mm503/stallhound/commit/220f09bebb42b72c6b916b761c9403e5bada574b))
+* say the router changed lines in --short only when that was seen ([837c55b](https://github.com/mm503/stallhound/commit/837c55bb15860700d519b0de6464b758882e8d73))
+* say the router changed lines only when that was seen ([72dfc50](https://github.com/mm503/stallhound/commit/72dfc503b3b655ad51dd0b82146db2e0247c87a5))
+* say what a short-request result does and does not show ([f8cb7ff](https://github.com/mm503/stallhound/commit/f8cb7ffd996cf79c55d028c706908d303376ffd3))
+* share the connect timeout among a name's addresses ([a27d7e1](https://github.com/mm503/stallhound/commit/a27d7e1c7077ea1213756de83fc651c40b5e4fc5))
+* tighten how reserved addresses are configured and reported ([b46549f](https://github.com/mm503/stallhound/commit/b46549ff88958a941485c5c8104b660976a3bbae))
+
 ## [0.2.5](https://github.com/mm503/stallhound/compare/v0.2.4...v0.2.5) (2026-12-22)
 
 
