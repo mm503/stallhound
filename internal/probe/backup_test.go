@@ -80,6 +80,7 @@ func TestBackupRetestSaysWhichLineItUsed(t *testing.T) {
 		{"changed during the test", []string{a, b, b, b}, 1, record.LineSame, "the router changed lines during it"},
 		{"no page", []string{"-", "-"}, 1, record.LineUnproven, ""},
 		{"proven only before", []string{a, b, "-"}, 1, record.LineUnproven, ""},
+		{"no answer before, same after", []string{"-", a, a}, 1, record.LineSame, "both tests would use the same line"},
 	} {
 		srv := rangeServer(t)
 		e := testEnv(t, fmt.Sprintf("  - {name: lo, group: g, kind: http_parallel, url: %q, range: 1MiB, families: [ipv4]}\n", srv.URL))
@@ -108,6 +109,10 @@ func TestBackupRetestSaysWhichLineItUsed(t *testing.T) {
 		}
 		if c.dropped == "" && res.BackupDropped != "" || !strings.Contains(res.BackupDropped, c.dropped) {
 			t.Errorf("%s: dropped = %q, want %q", c.name, res.BackupDropped, c.dropped)
+		}
+		// Only a change seen between two checks may be reported as one.
+		if claims := strings.Contains(res.BackupDropped, "router changed lines"); claims != strings.Contains(c.dropped, "router changed lines") {
+			t.Errorf("%s: dropped = %q: claims a router change: %v", c.name, res.BackupDropped, claims)
 		}
 	}
 }

@@ -42,9 +42,16 @@ func TestBackupRetestThatUsedTheMainLineIsDropped(t *testing.T) {
 	for name, c := range map[string]struct {
 		nth  func(int) string
 		want int
+		why  string // in the final screen's skip list, when set
 	}{
-		"same line": {func(int) string { return a }, 0},
-		"two lines": {func(n int) string { return []string{a, b}[n%2] }, 1},
+		"same line": {func(int) string { return a }, 0, "both tests would use the same line"},
+		"two lines": {func(n int) string { return []string{a, b}[n%2] }, 1, ""},
+		"changed during the test": {func(n int) string {
+			if n == 0 {
+				return a
+			}
+			return b
+		}, 0, "the router changed lines during it"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			shortFollowUpGap(t)
@@ -58,6 +65,9 @@ func TestBackupRetestThatUsedTheMainLineIsDropped(t *testing.T) {
 			skipped := fmt.Sprint(rep.Skipped)
 			if why := strings.Contains(skipped, "backup line re-test of cdn"); why != (c.want == 0) {
 				t.Errorf("skipped = %s", skipped)
+			}
+			if c.why != "" && !strings.Contains(skipped, c.why) {
+				t.Errorf("skipped = %s, want the reason %q", skipped, c.why)
 			}
 			if all := skipped + fmt.Sprint(rep.Notes, rep.Result, rep.Retests); strings.Contains(all, a) || strings.Contains(all, b) {
 				t.Errorf("the report shows a public address: %s", all)
