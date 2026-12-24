@@ -115,7 +115,7 @@ target came from.
 | `http_long` | With `--long` | One connection held for `duration` at `rate_mbps` |
 | `upload` | After the downloads of each round, `--repeat` times, unless `--no-up` | HTTP POST of `size` bytes to a sink |
 | `ndt7` | With `--ndt7` | M-Lab NDT download and upload. The run prints the speeds; the server's retransmission ratio is measured but not used in the verdict |
-| `http_short` | With `--short`, once, before the downloads | `requests` small requests, each on a new connection, over the main line and, with the `alt_path` plugin, the backup line in turn. Counts the slow ones. The URL should be a small page; one that reports the public address a request came from in a line `ip=…`, as Cloudflare's `/cdn-cgi/trace` does, also shows which line was used |
+| `http_short` | With `--short` or when named, once, before the downloads | `requests` small requests, each on a new connection, over the main line and, with the `alt_path` plugin, the backup line in turn. Counts the slow ones. The URL should be a small page; one that reports the public address a request came from in a line `ip=…`, as Cloudflare's `/cdn-cgi/trace` does, also shows which line was used |
 | `icmp` | Before and during the batches of its `group` | Echo at 56 and 1472 bytes (1452 over IPv6), Don't Fragment set on the large size. Gives the idle baseline, then the latency and loss under load |
 | `tcp_connect` | Once per family, alongside the first download batch | Full TCP connect, plus TLS where applicable |
 
@@ -150,7 +150,8 @@ target or option that breaks them:
 | `--every` | below 15 s between repeats of one target |
 
 Each `tcp_connect` target connects once per family per run. `http_short` is the
-one kind that connects to a server many times, which is why it needs `--short`.
+one kind that connects to a server many times, which is why it runs only with
+`--short` or when named.
 Each of its requests uses its own local port, so `capture.port_range` must have
 as many ports as it makes requests: 400 by default with two lines.
 
@@ -201,10 +202,10 @@ must serve that name:
   (`dig +short deb.debian.org`). Other addresses of its content network fail
   the certificate check.
 
-stallhound asks each address for one byte before the tests, and lists the
-backup test under `Not run`, with the reason, when it does not answer. No normal
-test uses a reserved address, whatever name it belongs to. A target whose own
-address is reserved is refused.
+Before the tests, stallhound asks each address that a planned test needs for one
+byte, and lists the backup test under `Not run`, with the reason, when it does
+not answer. No normal test uses a reserved address, whatever name it belongs
+to. A target whose own address is reserved is refused.
 
 On pfSense, for each address:
 
@@ -217,8 +218,10 @@ On pfSense, for each address:
 **Every device on your network then reaches these addresses over the backup
 line**, not only stallhound.
 
-stallhound checks which line was used by asking Cloudflare's `/cdn-cgi/trace`
-page, over both lines, which public address it sees:
+stallhound checks which line was used by asking a `/cdn-cgi/trace` page, over
+both lines, which public address it sees. With `source_ip` it asks
+Cloudflare's; with `addresses` it asks the target server's own. `--short` also
+compares the addresses that its own replies report.
 
 | What it sees | What happens |
 | --- | --- |
@@ -234,7 +237,8 @@ The comparison has one blind spot. If your provider gives one line several
 public addresses and picks one by destination, one line can look like two when
 you use `addresses`. To check, remove the static route (and the firewall rule,
 if you added one) for a moment and run it again: the backup result should be
-dropped as the same line.
+dropped as the same line. If it still counts, this blind spot applies to your
+line.
 
 This has not been tried with a real router and two lines.
 

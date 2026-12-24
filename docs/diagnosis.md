@@ -246,7 +246,7 @@ and at least 1%, were slow.
 | Affected | The same, but the difference can be chance | The same | Low |
 | Affected | Affected | Something both share: this computer, the LAN, the router or the content network | Low |
 | Affected | Not tested, or not shown to be another line | Unknown | Low |
-| Not affected | Affected | No verdict; a hint names the backup line | |
+| Not affected | Shown to be another line, affected | No verdict; a hint names the backup line | |
 
 A request that fails counts as slow, so a backup line that is mostly down, with
 nearly every request failing, is affected too: when the main line is affected,
@@ -268,8 +268,8 @@ What 200 requests can show, if slow requests are independent:
 | 2.5% | 88% |
 | 5% | 99.8% |
 
-So a clean result means no delays were seen in 200 requests, not that the line
-has none.
+So a clean result means fewer than 3 slow requests were seen in 200, not that
+the line has no delays.
 
 ### The confidence cap
 
