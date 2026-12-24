@@ -1,0 +1,96 @@
+package assess
+
+import (
+	"fmt"
+	"math"
+
+	"github.com/mm503/stallhound/internal/record"
+)
+
+// A line is affected when at least shortSlowMin of its short requests, and
+// at least shortSlowShare of them, were slow. Two lines differ when chance
+// alone would give such a difference less often than shortChance.
+const (
+	shortSlowMin   = 3
+	shortSlowShare = 0.01
+	shortChance    = 0.05
+)
+
+func affectedLine(s *record.Short) bool {
+	return s.Slow >= shortSlowMin && share(s.Slow, s.Sent) >= shortSlowShare
+}
+
+// chanceOfMore is the one-sided Fisher exact test: how likely line a would
+// have at least its number of slow requests if both lines were alike and
+// the slow ones fell on either by chance.
+func chanceOfMore(aSlow, aSent, bSlow, bSent int) float64 {
+	choose := func(n, k int) float64 { // the logarithm of n over k
+		a, _ := math.Lgamma(float64(n + 1))
+		b, _ := math.Lgamma(float64(k + 1))
+		c, _ := math.Lgamma(float64(n - k + 1))
+		return a - b - c
+	}
+	slow := aSlow + bSlow
+	all := choose(aSent+bSent, slow)
+	var p float64
+	for k := aSlow; k <= min(slow, aSent); k++ {
+		p += math.Exp(choose(aSent, k) + choose(bSent, slow-k) - all)
+	}
+	return p
+}
+
+// shortRequests judges the short-request checks: pattern 14 for each target
+// whose main line had delayed ones, and a hint when only the backup line
+// did. It looks at nothing else in the run, and one check never gives more
+// than medium.
+func shortRequests(shorts []record.Short) (vs []Verdict, hints []string) {
+	for i := range shorts {
+		m := &shorts[i]
+		if m.Backup {
+			continue
+		}
+		var b *record.Short // the backup line's result, when it can be compared
+		unproven := false
+		for j := range shorts {
+			if o := &shorts[j]; o.Backup && o.Target == m.Target && o.Family == m.Family {
+				if o.Line == record.LineProven {
+					b = o
+				} else {
+					unproven = true
+				}
+			}
+		}
+		if !affectedLine(m) {
+			if b != nil && affectedLine(b) {
+				hints = append(hints, fmt.Sprintf("Your backup line delayed %d of %d short requests to %s; your main line delayed %d of %d.", b.Slow, b.Sent, b.Target, m.Slow, m.Sent))
+			}
+			continue
+		}
+		ev := []string{fmt.Sprintf("%d of %d short requests to %s took at least %d ms longer than the median of %.0f ms, or failed; the slowest answer took %.0f ms",
+			m.Slow, m.Sent, m.Target, record.ShortSlowMs, m.MedianMs, m.SlowestMs)}
+		seg, conf := SegUnknown, Low
+		switch {
+		case b == nil && unproven:
+			ev = append(ev, "nothing shows that the requests meant for the backup line used it, so the line cannot be told from the server")
+		case b == nil:
+			ev = append(ev, "only one line was tested, so the line cannot be told from the server")
+		case affectedLine(b):
+			seg = SegBothLines
+			ev = append(ev, fmt.Sprintf("the backup line delayed %d of %d as well, at the same time", b.Slow, b.Sent))
+		default:
+			seg = SegMainLine
+			p := chanceOfMore(m.Slow, m.Sent, b.Slow, b.Sent)
+			line := fmt.Sprintf("the backup line delayed %d of %d at the same time", b.Slow, b.Sent)
+			if p < shortChance {
+				conf = Medium
+			} else {
+				line += "; a difference that small can be chance"
+			}
+			ev = append(ev, line)
+		}
+		v := verdict(14, seg, conf, ev...)
+		v.Groups = []string{m.Group}
+		vs = append(vs, v)
+	}
+	return vs, hints
+}

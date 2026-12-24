@@ -23,6 +23,8 @@ const (
 	SegUpstream          = "ISP upstream or access line"
 	SegGatewayOrFirewall = "ISP gateway or firewall"
 	SegHostLAN           = "This computer or its LAN segment"
+	SegMainLine          = "Your main line, or its provider's path to that content network"
+	SegBothLines         = "Something both lines share: this computer, the LAN, the router or the content network"
 	SegUnknown           = "Unknown"
 )
 
@@ -32,6 +34,7 @@ var patternNames = map[int]string{
 	6: "CDN edge or origin slowness", 7: "Server or application stall", 8: "Path MTU black hole",
 	9: "IPv6-only fault", 10: "Upload-direction fault", 11: "State flush",
 	12: "Connection-table or flood-protection limits", 13: "Single-host fault",
+	14: "Delayed short requests",
 }
 
 // PatternName returns the catalog name of a pattern number.
