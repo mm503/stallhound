@@ -80,11 +80,17 @@ type BatchOpts struct {
 	Backup    bool // over the second line: a refusal does not mark the target
 }
 
+// connectTimeout is how long to try each of a name's n addresses: they share
+// 10 seconds, as Go's own dialer shares a timeout, but none gets less than 2.
+// One address that does not answer must leave time for the next.
+func connectTimeout(n int) time.Duration {
+	return max(2*time.Second, 10*time.Second/time.Duration(n))
+}
+
 // plainClient makes small uninstrumented requests (tokens, redirects,
 // validation) over one IP family. It resolves names through e.DNS, so these
 // requests stay off the addresses reserved for the second line.
 func (e *Env) plainClient(family string) *http.Client {
-	d := &net.Dialer{Timeout: 10 * time.Second}
 	return &http.Client{
 		Timeout: 20 * time.Second,
 		Transport: &http.Transport{
@@ -100,6 +106,7 @@ func (e *Env) plainClient(family string) *http.Client {
 				if err != nil {
 					return nil, err
 				}
+				d := &net.Dialer{Timeout: connectTimeout(len(ips))}
 				var c net.Conn
 				for _, ip := range ips {
 					if c, err = d.DialContext(ctx, network(family), net.JoinHostPort(ip.String(), port)); err == nil {

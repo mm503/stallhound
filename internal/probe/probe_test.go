@@ -296,6 +296,16 @@ func TestLineEstimateIgnoresTheTargetItself(t *testing.T) {
 	}
 }
 
+// A name's addresses share the connect timeout, so one that does not answer
+// leaves time for the next within the request's own 20 seconds.
+func TestConnectTimeoutIsShared(t *testing.T) {
+	for n, want := range map[int]time.Duration{1: 10 * time.Second, 3: 10 * time.Second / 3, 8: 2 * time.Second} {
+		if got := connectTimeout(n); got != want {
+			t.Errorf("%d addresses: %v each, want %v", n, got, want)
+		}
+	}
+}
+
 func TestNoAddressError(t *testing.T) {
 	err := fmt.Errorf("resolving: %w", &NoAddressError{Host: "github.com", Family: "ipv6",
 		Err: &net.DNSError{Err: "no such host", Name: "github.com", IsNotFound: true}})
