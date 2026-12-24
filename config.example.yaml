@@ -51,8 +51,11 @@ targets:
 #     interface: igc0
 #   gateway:                    # firewall gateway status (failover events)
 #     ssh: admin@pfsense.lan
-#   alt_path:
-#     source_ip: 192.168.4.250  # a second address the firewall routes out the backup WAN
+#   alt_path:                   # a second internet line: set one of the two
+#     addresses:                # server addresses the router sends out the backup line
+#       speed.cloudflare.com: 172.67.70.1
+#       deb.debian.org: 151.101.194.132
+#     # source_ip: 192.168.4.250  # or a second address of this computer that it sends out that line
 #   optics:
 #     kind: bgw320_http
 #     low_threshold: 0.5
