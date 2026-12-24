@@ -2,7 +2,6 @@ package probe
 
 import (
 	"context"
-	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -164,7 +163,10 @@ func (e *Env) runBackup(ctx context.Context, b *Backup, test func(BatchOpts, str
 	}
 	batch.Line = bothProofs(before, e.lineProof(ctx, b))
 	if batch.Line == record.LineSame {
-		return fmt.Sprintf("the router changed lines during it: %s", sameLine)
+		if before == record.LineProven {
+			return "the router changed lines during it: " + sameLine
+		}
+		return sameLine
 	}
 	return ""
 }
