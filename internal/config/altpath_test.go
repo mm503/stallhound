@@ -43,6 +43,7 @@ func TestAltPathRefusals(t *testing.T) {
 		"not an address":  {"plugins: {alt_path: {addresses: {a.example: b.example}}}", `a.example: "b.example" is not an IP address`},
 		"bad source":      {"plugins: {alt_path: {source_ip: nope}}", `source_ip "nope" is not an IP address`},
 		"twice":           {"plugins: {alt_path: {addresses: {a.example: 192.0.2.1, b.example: 192.0.2.1}}}", "a.example and b.example have the same address"},
+		"name twice":      {"plugins: {alt_path: {addresses: {A.example: 192.0.2.1, a.example: 192.0.2.2}}}", "A.example and a.example are the same name"},
 		"ping target":     {plugin + "targets: [{name: p, kind: icmp, addr: 192.0.2.1}]", "target p: 192.0.2.1 is reserved"},
 		"connect target":  {plugin + `targets: [{name: c, kind: tcp_connect, addr: "192.0.2.1:443"}]`, "target c: 192.0.2.1 is reserved"},
 		"download target": {plugin + `targets: [{name: d, kind: http_parallel, url: "https://192.0.2.1/f"}]`, "target d: 192.0.2.1 is reserved"},

@@ -55,8 +55,13 @@ func (a *AltPath) check() error {
 		return nil
 	}
 	a.reserved = map[string]netip.Addr{}
-	by := map[netip.Addr]string{}
+	by, names := map[netip.Addr]string{}, map[string]string{}
 	for _, name := range slices.Sorted(maps.Keys(a.Addresses)) {
+		low := strings.ToLower(name)
+		if other, ok := names[low]; ok {
+			return fmt.Errorf("plugins.alt_path.addresses: %s and %s are the same name", other, name)
+		}
+		names[low] = name
 		ip, err := netip.ParseAddr(a.Addresses[name])
 		if err != nil {
 			return fmt.Errorf("plugins.alt_path.addresses: %s: %q is not an IP address", name, a.Addresses[name])
@@ -66,7 +71,7 @@ func (a *AltPath) check() error {
 			return fmt.Errorf("plugins.alt_path.addresses: %s and %s have the same address %s", other, name, ip)
 		}
 		by[ip] = name
-		a.reserved[strings.ToLower(name)] = ip
+		a.reserved[low] = ip
 	}
 	return nil
 }
