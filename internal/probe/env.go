@@ -66,7 +66,7 @@ func NewEnv(cfg *config.Config, version string, log *slog.Logger) *Env {
 	e.TraceURL = defaultTraceURL
 	e.Budget = NewBudget()
 	e.nextPort = cfg.Capture.PortLo + int(time.Now().UnixNano()%int64(cfg.Capture.PortHi-cfg.Capture.PortLo+1))
-	e.DNS = NewResolver(cfg.DNS.PublicResolver)
+	e.DNS = NewResolver(cfg.DNS.PublicResolver, cfg.Plugins.AltPath.Reserved())
 	e.ASN = NewASNResolver(cfg.ASNLookup != "off")
 	return e
 }

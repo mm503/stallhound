@@ -77,14 +77,32 @@ type BatchOpts struct {
 }
 
 // plainClient makes small uninstrumented requests (tokens, redirects,
-// validation) over one IP family.
+// validation) over one IP family. It resolves names through e.DNS, so these
+// requests stay off the addresses reserved for the second line.
 func (e *Env) plainClient(family string) *http.Client {
 	d := &net.Dialer{Timeout: 10 * time.Second}
 	return &http.Client{
 		Timeout: 20 * time.Second,
 		Transport: &http.Transport{
 			DialContext: func(ctx context.Context, _, addr string) (net.Conn, error) {
-				return d.DialContext(ctx, network(family), addr)
+				host, port, err := net.SplitHostPort(addr)
+				if err != nil {
+					return nil, err
+				}
+				ips, err := e.DNS.Lookup(ctx, host, family)
+				if err == nil && len(ips) == 0 {
+					err = fmt.Errorf("no such host %s (%s)", host, family)
+				}
+				if err != nil {
+					return nil, err
+				}
+				var c net.Conn
+				for _, ip := range ips {
+					if c, err = d.DialContext(ctx, network(family), net.JoinHostPort(ip.String(), port)); err == nil {
+						return c, nil
+					}
+				}
+				return nil, err
 			},
 			DisableKeepAlives: true,
 		},
@@ -199,6 +217,7 @@ func setupKind(err error) string {
 		se   *StatusError
 		dns  *net.DNSError
 		na   *NoAddressError
+		rsv  *ReservedError
 		op   *net.OpError
 		cert *tls.CertificateVerificationError
 		rec  tls.RecordHeaderError
@@ -207,7 +226,7 @@ func setupKind(err error) string {
 	switch {
 	case errors.As(err, &se):
 		return record.ErrHTTP
-	case errors.As(err, &dns), errors.As(err, &na):
+	case errors.As(err, &dns), errors.As(err, &na), errors.As(err, &rsv):
 		return record.ErrDNS
 	case errors.As(err, &cert), errors.As(err, &rec), errors.As(err, &al):
 		return record.ErrTLS
@@ -501,6 +520,10 @@ func noFamily(err error) bool {
 // and download targets must serve a 1 MiB Range request.
 func (e *Env) Validate(ctx context.Context, t *config.Target, family string) error {
 	wrap := func(err error) error {
+		var rsv *ReservedError
+		if errors.As(err, &rsv) {
+			return &ErrUnsuitable{rsv.Error()}
+		}
 		if noFamily(err) {
 			return &ErrNoFamily{err}
 		}

@@ -21,14 +21,19 @@ import (
 type Resolver struct {
 	system *net.Resolver
 	public *net.Resolver
-	mu     sync.Mutex
-	cdn    map[string]string // host -> last CDN guess
+	// reserved addresses belong to the second line (plugins.alt_path): no
+	// lookup returns one, whatever name it is for.
+	reserved []netip.Addr
+	mu       sync.Mutex
+	cdn      map[string]string // host -> last CDN guess
 }
 
-// NewResolver uses publicAddr (host:port) as the fixed public resolver.
-func NewResolver(publicAddr string) *Resolver {
+// NewResolver uses publicAddr (host:port) as the fixed public resolver, and
+// keeps the reserved addresses out of every answer.
+func NewResolver(publicAddr string, reserved []netip.Addr) *Resolver {
 	return &Resolver{
-		system: net.DefaultResolver,
+		reserved: reserved,
+		system:   net.DefaultResolver,
 		public: &net.Resolver{PreferGo: true, Dial: func(ctx context.Context, network, _ string) (net.Conn, error) {
 			var d net.Dialer
 			return d.DialContext(ctx, network, publicAddr)
@@ -53,6 +58,14 @@ func (e *NoAddressError) Error() string {
 }
 
 func (e *NoAddressError) Unwrap() error { return e.Err }
+
+// ReservedError means every address of a name is reserved for the second
+// line, so no normal test can reach it.
+type ReservedError struct{ Host string }
+
+func (e *ReservedError) Error() string {
+	return e.Host + " has no other address than the one plugins.alt_path.addresses reserves for the backup line"
+}
 
 func ipNetwork(family string) string {
 	if family == "ipv6" {
@@ -92,7 +105,19 @@ func lookup(ctx context.Context, r *net.Resolver, host, family string) ([]netip.
 
 // Lookup resolves host for one family through the system resolver.
 func (r *Resolver) Lookup(ctx context.Context, host, family string) ([]netip.Addr, error) {
-	return lookup(ctx, r.system, host, family)
+	addrs, err := lookup(ctx, r.system, host, family)
+	if err != nil {
+		return addrs, err
+	}
+	free := r.unreserved(addrs)
+	if len(free) == 0 && len(addrs) > 0 {
+		return nil, &ReservedError{host}
+	}
+	return free, nil
+}
+
+func (r *Resolver) unreserved(addrs []netip.Addr) []netip.Addr {
+	return slices.DeleteFunc(slices.Clone(addrs), func(a netip.Addr) bool { return slices.Contains(r.reserved, a) })
 }
 
 var cdnSuffixes = []struct{ suffix, cdn string }{
@@ -119,6 +144,7 @@ func (r *Resolver) Probe(ctx context.Context, target, host, family string) (sys 
 		return sys, nil, err
 	}
 	pub, _ := lookup(ctx, r.public, host, family)
+	pub = r.unreserved(pub)
 	o := record.Obs{TS: time.Now(), Kind: record.ObsDNS, Target: target, Family: family, Detail: host}
 	for _, a := range sys {
 		o.SystemIPs = append(o.SystemIPs, a.String())
