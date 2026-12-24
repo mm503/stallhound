@@ -68,9 +68,10 @@ type Run struct {
 	Retests     []record.Retest
 	Refused     []Refusal
 	Captures    []Capture
-	OpticsRx    *float64 // ISP gateway receive power, when the optics plugin ran
-	OpticsLow   *float64 // its low-alarm threshold
-	Failover    bool     // the firewall's gateway status changed during the run
+	OpticsRx    *float64       // ISP gateway receive power, when the optics plugin ran
+	OpticsLow   *float64       // its low-alarm threshold
+	Failover    bool           // the firewall's gateway status changed during the run
+	Short       []record.Short // the short-request check, one per line tested
 }
 
 // Verdict names a pattern from the failure catalog and where the fault is.
@@ -128,7 +129,9 @@ func Assess(r Run, th config.Classify) Result {
 			res.Verdicts = append(res.Verdicts, v)
 		}
 	}
-	res.Suggestions = s.suggestions()
+	delayed, hints := shortRequests(r.Short)
+	res.Verdicts = append(res.Verdicts, delayed...)
+	res.Suggestions = append(s.suggestions(), hints...)
 	sort.SliceStable(res.Verdicts, func(i, j int) bool { return res.Verdicts[i].Groups[0] < res.Verdicts[j].Groups[0] })
 	return res
 }

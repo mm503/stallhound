@@ -234,6 +234,29 @@ const (
 	LineSame     = "same"
 )
 
+// ShortSlowMs is how much longer than its line's median a short request has
+// to take to count as slow. A lost packet that is sent again usually costs
+// about 200 ms or more.
+const ShortSlowMs = 150
+
+// Short is the short-request check over one line.
+type Short struct {
+	Target string `json:"target"`
+	Group  string `json:"group"`
+	Family string `json:"family"`
+	// Backup says the requests were sent over the second line, and Line
+	// whether that was shown: LineProven or LineUnproven.
+	Backup bool   `json:"backup,omitempty"`
+	Line   string `json:"line,omitempty"`
+	Sent   int    `json:"sent"`
+	// Slow counts the requests at least ShortSlowMs over the median and the
+	// Failed ones, which never got their whole answer.
+	Slow      int     `json:"slow"`
+	Failed    int     `json:"failed,omitempty"`
+	MedianMs  float64 `json:"median_ms"`  // dial start to first byte
+	SlowestMs float64 `json:"slowest_ms"` // of the requests that were answered
+}
+
 // Follow-up test kinds.
 const (
 	RetestEdgePin    = "edge_pin"
