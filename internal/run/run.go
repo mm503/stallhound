@@ -475,8 +475,8 @@ func (r *Runner) shortRequests(ctx context.Context, st *runState, ts []*config.T
 			if len(t.Families) > 1 {
 				named = fam
 			}
-			res, err := r.Env.RunShort(ctx, t, fam, st.backups[t.Name], func(backup bool, done, total int) {
-				st.emit(ShortProgress{Target: t.Name, Family: named, Backup: backup, Done: done, Total: total})
+			res, err := r.Env.RunShort(ctx, t, fam, st.backups[t.Name], func(p probe.ShortProgress) {
+				st.emit(ShortProgress{Target: t.Name, Family: named, ShortProgress: p})
 			})
 			done := ShortDone{Target: t.Name, Family: named}
 			switch {

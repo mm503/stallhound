@@ -129,12 +129,13 @@ func (l *Live) Event(e run.Event) {
 	case run.ShortProgress:
 		l.progress(e) // drawn at the next tick
 		return
-	case run.ShortDone:
-		l.short = nil
 	}
 	l.drain()
 	l.erase()
 	l.print(e)
+	if _, ok := e.(run.ShortDone); ok {
+		l.short = nil
+	}
 	if bd, ok := e.(run.BatchDone); ok {
 		delete(l.batches, bd.Batch.ID)
 		for i, id := range l.order {
@@ -150,8 +151,10 @@ func (l *Live) Event(e run.Event) {
 // progress keeps the furthest state of each line: requests end in any order.
 func (l *Live) progress(p run.ShortProgress) {
 	for i := range l.short {
-		if s := &l.short[i]; s.Target == p.Target && s.Backup == p.Backup {
-			s.Done = max(s.Done, p.Done)
+		if s := &l.short[i]; s.Target == p.Target && s.Line.Backup == p.Line.Backup {
+			if p.Line.Sent > s.Line.Sent {
+				*s = p
+			}
 			return
 		}
 	}
@@ -159,8 +162,20 @@ func (l *Live) progress(p run.ShortProgress) {
 }
 
 // print writes one event. A finished batch collapses to its summary line,
-// coloured by its worst connection.
+// coloured by its worst connection. A finished short-request check keeps its
+// marks, under each line's result.
 func (l *Live) print(e run.Event) {
+	if sd, ok := e.(run.ShortDone); ok {
+		for _, s := range sd.Lines {
+			writeEvent(l.w, run.ShortDone{Target: sd.Target, Family: sd.Family, Lines: []record.Short{s}}, l.pal)
+			for _, p := range l.short {
+				if p.Target == sd.Target && p.Line.Backup == s.Backup {
+					fmt.Fprintf(l.w, "%17s%s\n", "", marks(p.Batches, l.pal))
+				}
+			}
+		}
+		return
+	}
 	bd, ok := e.(run.BatchDone)
 	if !ok {
 		writeEvent(l.w, e, l.pal)
@@ -281,8 +296,12 @@ func (l *Live) redraw(now time.Time) {
 			n++
 		}
 	}
-	for _, p := range l.short {
-		fmt.Fprintln(l.w, truncate(progressRow(p), l.width))
+	for i, p := range l.short {
+		if i == 0 {
+			fmt.Fprintln(l.w, progressHeader(p.Target, l.width, l.pal))
+			n++
+		}
+		fmt.Fprintln(l.w, progressRow(p, l.width, l.pal))
 		n++
 	}
 	l.drawn = n

@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"maps"
 	"net/netip"
 	"net/url"
 	"slices"
@@ -26,8 +25,26 @@ type ShortResult struct {
 	Refused int
 }
 
+// ShortProgress is how a running short-request check over one line stands.
+type ShortProgress struct {
+	Line    record.Short // the result so far
+	Total   int          // how many requests it will make
+	Batches []ShortBatch // every batch, those not sent yet too
+}
+
+// ShortBatch is one batch of a running check.
+type ShortBatch struct {
+	Done, Failed int
+	// OverMs is how far the slowest answer was over the line's median so
+	// far; nil when none was answered.
+	OverMs *float64
+}
+
 // shortLine collects the answers over one line.
 type shortLine struct {
+	target *config.Target
+	host   string
+	family string
 	backup bool
 	ips    []netip.Addr
 	dial   DialOpts
@@ -35,9 +52,9 @@ type shortLine struct {
 	mu      sync.Mutex
 	done    int
 	failed  int
-	ttfb    []float64    // of the requests that were answered in full
-	batchOf []int        // the batch of each of those
-	slowIn  map[int]bool // the batches in which one failed
+	ttfb    []float64   // of the requests that were answered in full
+	batchOf []int       // the batch of each of those
+	failsIn map[int]int // how many failed, by batch
 	batches int
 	refused int
 	// What the answers said about the line: the public addresses they
@@ -48,9 +65,9 @@ type shortLine struct {
 	silent bool
 }
 
-// add records one finished request of the numbered batch and returns how many
-// there are now.
-func (l *shortLine) add(r *FlowResult, batch int) int {
+// add records one finished request of the numbered batch and returns how the
+// line stands now.
+func (l *shortLine) add(r *FlowResult, batch int) ShortProgress {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	l.done++
@@ -59,10 +76,10 @@ func (l *shortLine) add(r *FlowResult, batch int) int {
 		l.refused = r.Status
 	case !r.Rec.Complete || r.Rec.TTFBMs == nil:
 		l.failed++
-		if l.slowIn == nil {
-			l.slowIn = map[int]bool{}
+		if l.failsIn == nil {
+			l.failsIn = map[int]int{}
 		}
-		l.slowIn[batch] = true
+		l.failsIn[batch]++
 	default:
 		l.ttfb = append(l.ttfb, *r.Rec.TTFBMs)
 		l.batchOf = append(l.batchOf, batch)
@@ -79,8 +96,36 @@ func (l *shortLine) add(r *FlowResult, batch int) int {
 			l.own = true
 		}
 	}
-	return l.done
+	return l.progress()
 }
+
+// sent counts one more batch as sent.
+func (l *shortLine) sent() {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.batches++
+}
+
+// progress is how the line stands. Call with l.mu held.
+func (l *shortLine) progress() ShortProgress {
+	p := ShortProgress{Line: l.result(), Total: l.target.Requests, Batches: make([]ShortBatch, shortBatches(l.target))}
+	for i, n := range l.failsIn {
+		p.Batches[i].Done += n
+		p.Batches[i].Failed = n
+	}
+	for i, v := range l.ttfb {
+		b := &p.Batches[l.batchOf[i]]
+		b.Done++
+		if over := v - *p.Line.MedianMs; b.OverMs == nil || over > *b.OverMs {
+			b.OverMs = &over
+		}
+	}
+	return p
+}
+
+// shortBatches is how many batches a target's requests make over one line.
+// The last one may be smaller.
+func shortBatches(t *config.Target) int { return (t.Requests + t.Flows - 1) / t.Flows }
 
 func (l *shortLine) refusal() int {
 	l.mu.Lock()
@@ -90,11 +135,13 @@ func (l *shortLine) refusal() int {
 
 // result counts the slow requests against the line's own median, so a line
 // that is slower but steady has none.
-func (l *shortLine) result(t *config.Target, host, family string) record.Short {
-	s := record.Short{Target: t.Name, Host: host, Group: t.Group, Family: family, Backup: l.backup,
+func (l *shortLine) result() record.Short {
+	s := record.Short{Target: l.target.Name, Host: l.host, Group: l.target.Group, Family: l.family, Backup: l.backup,
 		Sent: l.done, Slow: l.failed, Failed: l.failed, Batches: l.batches}
 	slowIn := map[int]bool{}
-	maps.Copy(slowIn, l.slowIn)
+	for i := range l.failsIn {
+		slowIn[i] = true
+	}
 	if n := len(l.ttfb); n > 0 {
 		sorted := slices.Sorted(slices.Values(l.ttfb))
 		median, slowest := (sorted[(n-1)/2]+sorted[n/2])/2, sorted[n-1]
@@ -136,7 +183,7 @@ func compareLines(main, backup *shortLine) string {
 // told after each request; it is called from several goroutines. The error
 // says why the check could not run; a check cut short by ctx returns ctx's
 // error and no result.
-func (e *Env) RunShort(ctx context.Context, t *config.Target, family string, b *Backup, progress func(backup bool, done, total int)) (*ShortResult, error) {
+func (e *Env) RunShort(ctx context.Context, t *config.Target, family string, b *Backup, progress func(ShortProgress)) (*ShortResult, error) {
 	p, err := e.prepare(ctx, t, family)
 	if err != nil {
 		// A refused preparing request refuses the target, as a refused
@@ -152,13 +199,13 @@ func (e *Env) RunShort(ctx context.Context, t *config.Target, family string, b *
 		return nil, err
 	}
 	out := &ShortResult{}
-	lines := []*shortLine{{ips: p.ips}}
+	lines := []*shortLine{{target: t, host: u.Hostname(), family: family, ips: p.ips}}
 	var before string // the line proof made ahead of the requests
 	if b != nil && b.Family() == family {
 		if before = e.lineProof(ctx, b); before == record.LineSame {
 			out.BackupDropped = sameLine
 		} else {
-			l := &shortLine{backup: true, ips: p.ips, dial: DialOpts{SourceIP: b.SourceIP}}
+			l := &shortLine{target: t, host: u.Hostname(), family: family, backup: true, ips: p.ips, dial: DialOpts{SourceIP: b.SourceIP}}
 			if b.Server.IsValid() {
 				l.ips = []netip.Addr{b.Server}
 			}
@@ -175,8 +222,7 @@ func (e *Env) RunShort(ctx context.Context, t *config.Target, family string, b *
 	tick := time.NewTicker(time.Duration(float64(time.Second) * float64(t.Flows) / t.Rate))
 	defer tick.Stop()
 	var wg sync.WaitGroup
-	perLine := (t.Requests + t.Flows - 1) / t.Flows // the last one may be smaller
-	for i := range perLine * len(lines) {
+	for i := range shortBatches(t) * len(lines) {
 		// Batch 0 waits for a tick too, so the ticker spaces it from the
 		// preparing requests.
 		select {
@@ -190,15 +236,15 @@ func (e *Env) RunShort(ctx context.Context, t *config.Target, family string, b *
 		if l.refusal() != 0 {
 			continue // the backup line's: the main line keeps its pace
 		}
-		l.batches++
+		l.sent()
 		turn := i / len(lines)
 		for n := turn * t.Flows; n < min((turn+1)*t.Flows, t.Requests); n++ {
 			wg.Go(func() {
 				r := e.RunFlow(ctx, FlowSpec{Probe: config.KindHTTPShort, Batch: batch, Target: t, Index: n*len(lines) + i%len(lines), Family: family, URL: p.url,
 					Header: p.hdr, IP: l.ips[n%len(l.ips)], Dial: l.dial, Timeout: t.Timeout.D(), Small: true, TSOverlay: start})
-				done := l.add(r, turn)
+				now := l.add(r, turn)
 				if progress != nil && ctx.Err() == nil {
-					progress(l.backup, done, t.Requests)
+					progress(now)
 				}
 			})
 		}
@@ -211,7 +257,7 @@ func (e *Env) RunShort(ctx context.Context, t *config.Target, family string, b *
 	if code := main.refusal(); code != 0 {
 		return &ShortResult{Refused: code}, nil
 	}
-	out.Lines = []record.Short{main.result(t, u.Hostname(), family)}
+	out.Lines = []record.Short{main.result()}
 	if len(lines) == 1 {
 		return out, nil
 	}
@@ -224,7 +270,7 @@ func (e *Env) RunShort(ctx context.Context, t *config.Target, family string, b *
 	case proof == record.LineSame:
 		out.BackupDropped = sameLine
 	default:
-		r := backup.result(t, u.Hostname(), family)
+		r := backup.result()
 		r.Line = proof
 		if b.Server.IsValid() {
 			r.Server = b.Server.String()

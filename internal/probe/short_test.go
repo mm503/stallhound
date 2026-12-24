@@ -77,6 +77,49 @@ func TestShortSendsParallelBatches(t *testing.T) {
 	}
 }
 
+// Progress has the counts so far, and per batch how far its slowest answer was
+// over the median; a batch without an answer has no time, not 0.
+func TestShortProgressTellsEachBatch(t *testing.T) {
+	srv := page(t, func(n int32, w http.ResponseWriter) bool {
+		switch {
+		case n == 8: // in the second batch of 5, after the preparing request
+			time.Sleep(400 * time.Millisecond)
+		case n > 11: // the third batch
+			c, _, _ := w.(http.Hijacker).Hijack()
+			c.Close()
+			return true
+		}
+		return false
+	})
+	e, tg := shortEnv(t, srv.URL, 15)
+	tg.Flows, tg.Rate = 5, 50
+	var mu sync.Mutex
+	var first, last ShortProgress
+	_, err := e.RunShort(context.Background(), tg, "ipv4", nil, func(p ShortProgress) {
+		mu.Lock()
+		defer mu.Unlock()
+		if p.Line.Sent == 1 {
+			first = p
+		}
+		if p.Line.Sent > last.Line.Sent {
+			last = p
+		}
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if b := first.Batches; len(b) != 3 || b[0].Done != 1 || b[0].OverMs == nil || b[1].Done != 0 || b[1].OverMs != nil {
+		t.Errorf("after one answer: %+v, want one answer in the first of 3 batches", b)
+	}
+	if last.Line.Sent != 15 || last.Total != 15 || last.Line.Slow != 6 || last.Line.Failed != 5 || last.Line.SlowBatches != 2 {
+		t.Errorf("at the end: %+v; want 6 slow, 5 of them failed, in 2 batches", last.Line)
+	}
+	b := last.Batches
+	if len(b) != 3 || b[0].OverMs == nil || *b[0].OverMs >= record.ShortSlowMs || b[1].OverMs == nil || *b[1].OverMs < 300 || b[2].Failed != 5 || b[2].OverMs != nil {
+		t.Errorf("batches at the end: %+v; want a normal, a slow and a failed one", b)
+	}
+}
+
 // Whole batches take turns between the lines.
 func TestShortBatchesAlternateBetweenLines(t *testing.T) {
 	const a, b = "203.0.113.7", "198.51.100.9"
@@ -135,9 +178,9 @@ func TestShortCountsSlowRequests(t *testing.T) {
 	watched := false
 	e.Watch = func(FlowStart) { watched = true }
 	var calls, last atomic.Int32
-	res, err := e.RunShort(context.Background(), tg, "ipv4", nil, func(backup bool, done, total int) {
+	res, err := e.RunShort(context.Background(), tg, "ipv4", nil, func(p ShortProgress) {
 		calls.Add(1)
-		if done == total && !backup {
+		if p.Line.Sent == p.Total && !p.Line.Backup {
 			last.Add(1)
 		}
 	})
@@ -191,8 +234,8 @@ func TestShortStopsAtARefusal(t *testing.T) {
 func TestShortCutShortHasNoResult(t *testing.T) {
 	e, tg := shortEnv(t, page(t, nil).URL, 200)
 	ctx, cancel := context.WithCancel(context.Background())
-	res, err := e.RunShort(ctx, tg, "ipv4", nil, func(_ bool, done, _ int) {
-		if done == 5 {
+	res, err := e.RunShort(ctx, tg, "ipv4", nil, func(p ShortProgress) {
+		if p.Line.Sent == 5 {
 			cancel()
 		}
 	})

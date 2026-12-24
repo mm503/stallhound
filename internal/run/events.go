@@ -28,12 +28,11 @@ type Skipped struct{ What, Why string }
 // Note is a remark worth showing the user.
 type Note struct{ Text string }
 
-// ShortProgress says how far the short-request check over one line is.
+// ShortProgress says how the running short-request check over one line stands.
 type ShortProgress struct {
-	Target      string
-	Family      string // set when the target is tested over both IP families
-	Backup      bool
-	Done, Total int
+	Target string
+	Family string // set when the target is tested over both IP families
+	probe.ShortProgress
 }
 
 // ShortDone ends a short-request check: its progress is over. Lines is empty

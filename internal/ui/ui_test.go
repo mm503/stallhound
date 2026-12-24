@@ -645,28 +645,104 @@ func TestFinalShortOneLine(t *testing.T) {
 func TestPlainShort(t *testing.T) {
 	var buf bytes.Buffer
 	p := NewPlain(&buf)
-	p.Event(run.ShortProgress{Target: "cloudflare-short", Done: 3, Total: 200}) // no line of its own
+	p.Event(shortProgress(false, 5)) // no line of its own
 	p.Event(run.ShortDone{Target: "cloudflare-short", Lines: shortReport(record.Short{Sent: 400, Slow: 6, Batches: 40, SlowBatches: 5, MedianMs: new(58.0), SlowestMs: new(1480.0)}).Short})
 	if want := "cloudflare-short  main line  400 sent  median 58 ms  slowest 1,480 ms  6 slow in 5 batches\n"; !strings.HasSuffix(buf.String(), want) || strings.Count(buf.String(), "\n") != 1 {
 		t.Errorf("got %q, want one line ending in %q", buf.String(), want)
 	}
 }
 
-// The live view has one row per line, and none once the check is done.
+// shortProgress is a running check of 40 batches of 10, of which the first
+// len(over) have ended. over is how far each one's slowest answer was over
+// the median; a negative one failed.
+func shortProgress(backup bool, over ...float64) run.ShortProgress {
+	p := run.ShortProgress{Target: "cloudflare-short", ShortProgress: probe.ShortProgress{Total: 400,
+		Line: record.Short{Backup: backup}, Batches: make([]probe.ShortBatch, 40)}}
+	for i, v := range over {
+		p.Line.Sent += 10
+		b := &p.Batches[i]
+		b.Done = 10
+		if v < 0 {
+			b.Failed = 1
+			p.Line.Failed++
+		} else {
+			b.OverMs = &v
+		}
+		if v < 0 || v >= record.ShortSlowMs {
+			p.Line.Slow++
+			p.Line.SlowBatches++
+		}
+	}
+	p.Line.MedianMs, p.Line.SlowestMs = new(32.0), new(1513.0)
+	return p
+}
+
+// The live view has a header and one row per line. When the check is done the
+// marks stay on the screen under each line's result.
 func TestLiveShortProgress(t *testing.T) {
 	var buf bytes.Buffer
 	l := NewLive(&buf, 100, false)
-	l.Event(run.ShortProgress{Target: "cloudflare-short", Done: 50, Total: 200})
-	l.Event(run.ShortProgress{Target: "cloudflare-short", Done: 49, Total: 200}) // ended out of order
-	l.Event(run.ShortProgress{Target: "cloudflare-short", Backup: true, Done: 48, Total: 200})
+	l.Event(shortProgress(false, 5, 40, 200, -1, 1200))
+	l.Event(shortProgress(false, 5, 40)) // ended out of order
+	l.Event(shortProgress(true, 5, 5, 5))
 	l.redraw(time.Now())
 	out := buf.String()
-	if l.drawn != 2 || !strings.Contains(out, "main line") || !strings.Contains(out, "50 of 200") || !strings.Contains(out, "backup line") || !strings.Contains(out, "48 of 200") {
-		t.Errorf("%d rows drawn, want one per line:\n%s", l.drawn, out)
+	marks := "▁▂▅✗█" + strings.Repeat("·", 35)
+	for _, want := range []string{
+		"cloudflare-short  one mark per batch: ▁ normal  ▅ slow  ✗ failed\n",
+		"  main line    " + marks + "   50/400  3 slow  slowest 1,513 ms\n",
+		"  backup line  ▁▁▁" + strings.Repeat("·", 37) + "   30/400  0 slow  ",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("want %q in\n%s", want, out)
+		}
 	}
-	l.Event(run.ShortDone{Target: "cloudflare-short"})
+	if l.drawn != 3 {
+		t.Errorf("%d rows drawn, want a header and one per line", l.drawn)
+	}
+	buf.Reset()
+	l.Event(run.ShortDone{Target: "cloudflare-short", Lines: []record.Short{{Sent: 400, Slow: 3, MedianMs: new(32.0), SlowestMs: new(1513.0)}}})
 	if l.drawn != 0 {
 		t.Errorf("%d rows left after the check ended", l.drawn)
+	}
+	if out := buf.String(); !strings.HasSuffix(out, "3 slow\n"+strings.Repeat(" ", 17)+marks+"\n") {
+		t.Errorf("the marks do not stay under the result:\n%s", out)
+	}
+	// A check without a result leaves nothing.
+	l.Event(shortProgress(false, 5))
+	buf.Reset()
+	l.Event(run.ShortDone{Target: "cloudflare-short"})
+	if out := buf.String(); strings.Contains(out, "▁") {
+		t.Errorf("a check without a result left %q", out)
+	}
+}
+
+// Many small batches share marks, the worst one showing; a narrow terminal
+// drops whole fields and keeps the marks and the slow count.
+func TestShortMarksFit(t *testing.T) {
+	b := make([]probe.ShortBatch, 100)
+	for i := range b {
+		b[i] = probe.ShortBatch{Done: 4, OverMs: new(1.0)}
+	}
+	b[4].OverMs = new(1200.0) // shares the second mark with 3 and 5
+	b[99].Failed = 1          // the last mark
+	if got, want := marks(b, palette{}), "▁█▁…▁✗"; !strings.HasPrefix(got, "▁█▁") || !strings.HasSuffix(got, "✗") || len([]rune(got)) > 40 {
+		t.Errorf("marks = %q, want at most 40, like %q", got, want)
+	}
+	row := progressRow(shortProgress(false, 5, 200), 76, palette{})
+	if n := len([]rune(row)); n > 76 || !strings.HasSuffix(row, "20/400  1 slow") {
+		t.Errorf("%d wide: %q; want whole fields only", n, row)
+	}
+}
+
+// Colour marks the slow and the failed batches, and does not count as width.
+func TestShortMarksAreColoured(t *testing.T) {
+	pal := palette{on: true}
+	row := progressRow(shortProgress(false, 5, 200, -1), 100, pal)
+	for _, want := range []string{pal.green("▁"), pal.yellow("▅"), pal.red("✗"), "slowest 1,513 ms"} {
+		if !strings.Contains(row, want) {
+			t.Errorf("want %q in %q", want, row)
+		}
 	}
 }
 
@@ -725,8 +801,9 @@ func TestShortRowsNameTheFamily(t *testing.T) {
 		t.Errorf("plain line %q, want it to start with %q", buf.String(), want)
 	}
 
-	main := progressRow(run.ShortProgress{Target: "cloudflare-short", Family: "ipv6", Done: 5, Total: 10})
-	backup := progressRow(run.ShortProgress{Target: "cloudflare-short", Family: "ipv6", Backup: true, Done: 5, Total: 10})
+	mp, bp := shortProgress(false, 5), shortProgress(true, 5)
+	mp.Family, bp.Family = "ipv6", "ipv6"
+	main, backup := progressRow(mp, 120, palette{}), progressRow(bp, 120, palette{})
 	if !strings.Contains(main, "main line over IPv6 ") || !strings.Contains(backup, "backup line over IPv6 ") || len(main) != len(backup) {
 		t.Errorf("live rows do not name the family, or do not line up:\n%s\n%s", main, backup)
 	}

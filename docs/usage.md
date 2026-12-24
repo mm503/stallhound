@@ -56,6 +56,26 @@ Then come the latency measured alongside the batch, the idle latency, and
 how many pings were lost, if any. A re-test is marked, for example
 `[re-test: same server]`.
 
+With `--short`, the short requests have one row per internet line while they run:
+
+```text
+cloudflare-www  one mark per batch: ▁ normal  ▅ slow  ✗ failed
+  main line    ▁▁▂▁▆▁▁▁▁▁▁█▁▁▁▁▁▁▁▁····················  200/400  2 slow  slowest 1,513 ms  median 32 ms
+  backup line  ▁▁▁▁▁▂▁▁▁▁▁▁▁▁▁▁▁▁▁▁····················  200/400  0 slow  slowest 106 ms  median 67 ms
+```
+
+- Each mark is one batch of ten requests, and appears as soon as its first
+  answer is in. A dot is a batch with no answer yet.
+- The mark shows the slowest answer of its batch: the taller it is, the further
+  that answer was over the line's median. `▁`, `▂` and `▃` are normal and green.
+  `▅` and taller are slow, 150 ms or more over, and yellow; `█` is a second or
+  more over. A red `✗` means that a request failed.
+- The numbers are the counts so far. The median settles in the first few
+  batches, so an early mark can still change.
+
+When the check ends, the marks stay on the screen under each line's result. A
+narrow terminal leaves out the last numbers.
+
 With `--repeat`, each round runs the downloads and then the uploads.
 
 When stdout is not a terminal, or with `--plain`, stallhound prints one line

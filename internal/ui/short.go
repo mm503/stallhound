@@ -7,6 +7,7 @@ import (
 	"strings"
 	"text/tabwriter"
 
+	"github.com/mm503/stallhound/internal/probe"
 	"github.com/mm503/stallhound/internal/record"
 	"github.com/mm503/stallhound/internal/run"
 )
@@ -104,8 +105,90 @@ func slowTargets(rep *run.Report, groups []string) string {
 	return strings.Join(out, "; ")
 }
 
-// progressRow is the live view's line for a running short-request check.
-func progressRow(p run.ShortProgress) string {
-	width := len(lineName(true, p.Family)) // the longer name, so the bars line up
-	return fmt.Sprintf("  %-15s  %-*s  %s  %d of %d", p.Target, width, lineName(p.Backup, p.Family), bar(float64(p.Done)/float64(max(p.Total, 1)), barWidth), p.Done, p.Total)
+// maxMarks is how many marks a line's batches get at most: with more batches,
+// some share one.
+const maxMarks = 40
+
+const failedMark = "✗"
+
+// markFor is a batch's mark: taller the longer its slowest answer took. The
+// gap between the third and the fourth height is where slow begins, so the
+// marks read without colour too.
+func markFor(overMs float64, pal palette) string {
+	switch {
+	case overMs < 25:
+		return pal.green("▁")
+	case overMs < 75:
+		return pal.green("▂")
+	case overMs < record.ShortSlowMs:
+		return pal.green("▃")
+	case overMs < 300:
+		return pal.yellow("▅")
+	case overMs < 600:
+		return pal.yellow("▆")
+	case overMs < 1000:
+		return pal.yellow("▇")
+	}
+	return pal.yellow("█")
+}
+
+// marks draws a line's batches in order, a dot for those without an answer
+// yet. The worst batch of those that share a mark shows.
+func marks(bs []probe.ShortBatch, pal palette) string {
+	per := max(1, (len(bs)+maxMarks-1)/maxMarks)
+	var out strings.Builder
+	for group := range slices.Chunk(bs, per) {
+		var worst *float64
+		failed := false
+		for _, b := range group {
+			failed = failed || b.Failed > 0
+			if b.OverMs != nil && (worst == nil || *b.OverMs > *worst) {
+				worst = b.OverMs
+			}
+		}
+		switch {
+		case failed:
+			out.WriteString(pal.red(failedMark))
+		case worst != nil:
+			out.WriteString(markFor(*worst, pal))
+		default:
+			out.WriteString(pal.dim("·"))
+		}
+	}
+	return out.String()
+}
+
+// progressHeader names a running check and explains its marks.
+func progressHeader(target string, width int, pal palette) string {
+	const key = "  one mark per batch: "
+	if width > 0 && len([]rune(target+key+"▁ normal  ▅ slow  ✗ failed")) > width {
+		return pal.bold(truncate(target, width))
+	}
+	return pal.bold(target) + key + markFor(0, pal) + " normal  " + markFor(record.ShortSlowMs, pal) + " slow  " + pal.red(failedMark) + " failed"
+}
+
+// progressRow is the live view's line for a running short-request check. On a
+// narrow terminal the last fields are left out.
+func progressRow(p run.ShortProgress, width int, pal palette) string {
+	name := fmt.Sprintf("  %-*s  ", len(lineName(true, p.Family)), lineName(p.Line.Backup, p.Family)) // the longer name, so the marks line up
+	total := fmt.Sprint(p.Total)
+	fields := []string{fmt.Sprintf("  %*d/%s", len(total), p.Line.Sent, total), fmt.Sprintf("  %d slow", p.Line.Slow)}
+	if p.Line.SlowestMs != nil && p.Line.MedianMs != nil {
+		fields = append(fields, "  slowest "+wholeMs(*p.Line.SlowestMs), "  median "+wholeMs(*p.Line.MedianMs))
+	}
+	used := len([]rune(name + marks(p.Batches, palette{})))
+	if width > 0 && used > width { // no room for the marks: colour would be cut too
+		return truncate(name+marks(p.Batches, palette{}), width)
+	}
+	line := name + marks(p.Batches, pal)
+	for i, f := range fields {
+		if used += len(f); width > 0 && used > width {
+			break
+		}
+		if i == 1 && p.Line.Slow > 0 {
+			f = pal.yellow(f)
+		}
+		line += f
+	}
+	return line
 }
