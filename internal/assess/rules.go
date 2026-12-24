@@ -199,6 +199,25 @@ func onlyLossy(r *record.Retest) bool {
 	return r.Kind == record.RetestAltPath && r.Bad > 0 && r.Bad == r.Lossy
 }
 
+// altRetestMin is how many connections a backup-line re-test needs to say
+// anything.
+const altRetestMin = 4
+
+// backupRetest is the backup-line re-test that speaks for a group: the latest
+// one that counts, whichever of the group's targets it was for, else the
+// latest one. One that shows nothing must not hide one that does.
+func (s *state) backupRetest(group string) *record.Retest {
+	tied := s.tied(group)
+	for i := len(s.retests) - 1; i >= 0; i-- {
+		r := &s.retests[i]
+		if r.Group == group && r.Kind == record.RetestAltPath && tied(r.Target, r.Source) &&
+			r.Line == record.LineProven && r.Total >= altRetestMin && !onlyLossy(r) {
+			return r
+		}
+	}
+	return s.latestRetest(group, record.RetestAltPath, "")
+}
+
 // altPath is what a backup-line re-test says about a group's fault: how far
 // it moves the confidence, and the evidence line. A re-test that was not
 // shown to have used the other line moves nothing: both tests may have gone
@@ -720,7 +739,7 @@ func (s *state) diagnose(group string) Verdict {
 				ev = append(ev, fmt.Sprintf("same source port: %d of %d repeats from port %d were bad", r.Bad, r.Total, r.LocalPort))
 			}
 		}
-		if r := s.latestRetest(group, record.RetestAltPath, ""); r != nil && r.Total >= 4 {
+		if r := s.backupRetest(group); r != nil && r.Total >= altRetestMin {
 			by, line := s.altPath(group, r)
 			conf = raise(conf, by)
 			ev = append(ev, line)

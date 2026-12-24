@@ -101,7 +101,9 @@ on the line, and each download batch is judged against the fastest *other*
 target, then re-classified. The live lines printed earlier keep their first
 classes; a note says how many connections stopped counting as lossy, and the
 final screen and the verdict use the new classes. Follow-ups are judged
-against the same estimate.
+against the same estimate, except a backup-line re-test: the backup line's
+speed is not known, so neither the estimate nor `wan_capacity_mbps` is used
+there.
 
 A batch is never judged against itself: when only one target ran, as in
 `stallhound check --repeat 10 debian-fastly`, there is nothing to compare
@@ -232,7 +234,9 @@ groups were clean: a test server can be slow by itself. Then:
   One that was clean raises it one level with `source_ip`. With `addresses` it
   went to another server address, so it raises it only when the `other_edges`
   re-test had bad connections too; otherwise a fault in the first server
-  explains the result as well.
+  explains the result as well. When two targets of the group had such a
+  re-test, one that was not shown to use the other line, or was only `lossy`,
+  does not hide the other; of two that count, the later one decides.
 
 ### Delayed short requests
 

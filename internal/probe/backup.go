@@ -61,7 +61,8 @@ func (b *Backup) opts() BatchOpts {
 // byte of the target first: the error is why it cannot serve it. That is
 // the address's fault and not the target's, so it never marks the target as
 // refused. An IP family that fails is reported only when no other one works,
-// and a target that does not resolve only when it was given an address.
+// and a target that does not resolve only when its host, or the one a redirect
+// led to, was given an address.
 func (e *Env) FindBackup(ctx context.Context, t *config.Target) (*Backup, error) {
 	ap := e.Cfg.Plugins.AltPath
 	if ap == nil {
@@ -85,7 +86,12 @@ func (e *Env) FindBackup(ctx context.Context, t *config.Target) (*Backup, error)
 		}
 		final, hdr, err := e.resolveURL(ctx, t, family)
 		if err != nil {
-			if _, _, ok := address(t.URL); ok {
+			_, _, ok := address(t.URL)
+			var ue *url.Error
+			if !ok && errors.As(err, &ue) {
+				_, _, ok = address(ue.URL) // a redirect's, which the address may be for
+			}
+			if ok {
 				failed = cmp.Or(failed, withoutURL(err))
 			}
 			continue
