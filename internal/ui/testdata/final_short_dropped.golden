@@ -10,7 +10,7 @@ cloudflare-down  5.94 Gbps  ok
 leaseweb-dal     5.94 Gbps  ok
 
 Short requests   speed.cloudflare.com
-  main line   200 sent   median 58 ms   slowest 260 ms   1 slow
+  main line   400 sent   median 58 ms   slowest 260 ms   1 slow in 1 batch
 
 Verdict   No fault found
           Intermittent faults can hide from one run: stallhound check --repeat 10

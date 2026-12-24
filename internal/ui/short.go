@@ -46,6 +46,12 @@ func wholeMs(v float64) string {
 // it need not be named.
 func shortCells(s record.Short, family string) []string {
 	slow := fmt.Sprintf("%d slow", s.Slow)
+	switch { // one batch's may all come from one moment's trouble
+	case s.SlowBatches == 1:
+		slow += " in 1 batch"
+	case s.SlowBatches > 1:
+		slow += fmt.Sprintf(" in %d batches", s.SlowBatches)
+	}
 	var notes []string
 	if s.Failed > 0 {
 		notes = append(notes, fmt.Sprintf("%d of them failed", s.Failed))

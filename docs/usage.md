@@ -17,12 +17,12 @@ terminal it also asks before it starts (see
 [Questions before the run](#questions-before-the-run)).
 
 If downloads are fine but pages and small requests sometimes hang for a moment,
-add `--short`. It makes 200 small requests to Cloudflare, five a second, and
-counts the slow ones. That adds about 40 seconds. With a
+add `--short`. It makes 400 small requests to Cloudflare, ten at the same time
+every second, and counts the slow ones. That adds about 40 seconds. With a
 [second internet line](configuration.md#a-second-internet-line) set up, it tests
-both lines in turn, in about 80 seconds, and says whether the delays follow the
-line. With `addresses`, it tests both only when `speed.cloudflare.com` has an
-entry. To run only that check, use
+both lines, taking turns every second, in about 80 seconds, and says whether the delays
+follow the line. With `addresses`, it tests both only when
+`speed.cloudflare.com` has an entry. To run only that check, use
 `stallhound --short --no-controls cloudflare-short`.
 
 A default run moves about 2 GB. Use `--size 5MiB` or `-n 4` on a slow or
@@ -116,8 +116,10 @@ Below the table:
 
 - **Short requests**, with `--short`: for each internet line, how many requests
   were sent, the median and slowest time to the first byte, and how many were
-  slow: at least 150 ms over that line's median, or failed. For a target tested
-  over both IPv4 and IPv6, each row names which.
+  slow: at least 150 ms over that line's median, or failed. It also shows in how
+  many batches of ten they fell: slow requests in one or two batches can be a
+  single hiccup, so they give no verdict. For a target tested over both IPv4
+  and IPv6, each row names which.
 - **Bad connections**: what was measured on each, the slowest three of a
   target first. `-v` lists every connection.
 - **Re-tests of** a target: the follow-up tests that ran (see below), and a

@@ -638,7 +638,7 @@ func shortReport(lines ...record.Short) *run.Report {
 
 func TestFinalShortOneLine(t *testing.T) {
 	var buf bytes.Buffer
-	Final(&buf, shortReport(record.Short{Sent: 200, Slow: 6, Failed: 1, MedianMs: new(58.0), SlowestMs: new(1480.0)}), false, false)
+	Final(&buf, shortReport(record.Short{Sent: 400, Slow: 6, Batches: 40, SlowBatches: 5, Failed: 1, MedianMs: new(58.0), SlowestMs: new(1480.0)}), false, false)
 	golden(t, "final_short_one_line", buf.String())
 }
 
@@ -646,8 +646,8 @@ func TestPlainShort(t *testing.T) {
 	var buf bytes.Buffer
 	p := NewPlain(&buf)
 	p.Event(run.ShortProgress{Target: "cloudflare-short", Done: 3, Total: 200}) // no line of its own
-	p.Event(run.ShortDone{Target: "cloudflare-short", Lines: shortReport(record.Short{Sent: 200, Slow: 6, MedianMs: new(58.0), SlowestMs: new(1480.0)}).Short})
-	if want := "cloudflare-short  main line  200 sent  median 58 ms  slowest 1,480 ms  6 slow\n"; !strings.HasSuffix(buf.String(), want) || strings.Count(buf.String(), "\n") != 1 {
+	p.Event(run.ShortDone{Target: "cloudflare-short", Lines: shortReport(record.Short{Sent: 400, Slow: 6, Batches: 40, SlowBatches: 5, MedianMs: new(58.0), SlowestMs: new(1480.0)}).Short})
+	if want := "cloudflare-short  main line  400 sent  median 58 ms  slowest 1,480 ms  6 slow in 5 batches\n"; !strings.HasSuffix(buf.String(), want) || strings.Count(buf.String(), "\n") != 1 {
 		t.Errorf("got %q, want one line ending in %q", buf.String(), want)
 	}
 }
@@ -681,20 +681,20 @@ func TestFinalShortNoAnswers(t *testing.T) {
 
 func TestFinalShortTwoLines(t *testing.T) {
 	var buf bytes.Buffer
-	Final(&buf, shortReport(record.Short{Sent: 200, Slow: 6, MedianMs: new(58.0), SlowestMs: new(1480.0)},
-		record.Short{Backup: true, Line: record.LineProven, Sent: 200, MedianMs: new(71.0), SlowestMs: new(96.0)}), false, false)
+	Final(&buf, shortReport(record.Short{Sent: 400, Slow: 6, Batches: 40, SlowBatches: 5, MedianMs: new(58.0), SlowestMs: new(1480.0)},
+		record.Short{Backup: true, Line: record.LineProven, Sent: 400, Batches: 40, MedianMs: new(71.0), SlowestMs: new(96.0)}), false, false)
 	golden(t, "final_short_two_lines", buf.String())
 }
 
 func TestFinalShortUnprovenBackup(t *testing.T) {
 	var buf bytes.Buffer
-	Final(&buf, shortReport(record.Short{Sent: 200, Slow: 6, MedianMs: new(58.0), SlowestMs: new(1480.0)},
-		record.Short{Backup: true, Line: record.LineUnproven, Sent: 200, Slow: 200, Failed: 200}), false, false)
+	Final(&buf, shortReport(record.Short{Sent: 400, Slow: 6, Batches: 40, SlowBatches: 5, MedianMs: new(58.0), SlowestMs: new(1480.0)},
+		record.Short{Backup: true, Line: record.LineUnproven, Sent: 400, Slow: 400, Failed: 400, Batches: 40, SlowBatches: 40}), false, false)
 	golden(t, "final_short_unproven", buf.String())
 }
 
 func TestFinalShortDroppedBackup(t *testing.T) {
-	rep := shortReport(record.Short{Sent: 200, Slow: 1, MedianMs: new(58.0), SlowestMs: new(260.0)})
+	rep := shortReport(record.Short{Sent: 400, Slow: 1, Batches: 40, SlowBatches: 1, MedianMs: new(58.0), SlowestMs: new(260.0)})
 	rep.Skipped = append(rep.Skipped, run.Skipped{What: "short requests to cloudflare-short over the backup line",
 		Why: "the router changed lines during the check: the server saw the same public address over both"})
 	var buf bytes.Buffer
@@ -705,14 +705,14 @@ func TestFinalShortDroppedBackup(t *testing.T) {
 // Results over both IP families: every row says which one it is about.
 func TestShortRowsNameTheFamily(t *testing.T) {
 	rep := shortReport(
-		record.Short{Sent: 200, Slow: 6, MedianMs: new(58.0), SlowestMs: new(1480.0)},
-		record.Short{Family: "ipv6", Sent: 200, Slow: 9, MedianMs: new(61.0), SlowestMs: new(900.0)})
+		record.Short{Sent: 400, Slow: 6, Batches: 40, SlowBatches: 5, MedianMs: new(58.0), SlowestMs: new(1480.0)},
+		record.Short{Family: "ipv6", Sent: 400, Slow: 9, Batches: 40, SlowBatches: 8, MedianMs: new(61.0), SlowestMs: new(900.0)})
 	var buf bytes.Buffer
 	Final(&buf, rep, false, false)
 	for _, want := range []string{
-		"\n  main line over IPv4   200 sent   median 58 ms   slowest 1,480 ms   6 slow\n" +
-			"  main line over IPv6   200 sent   median 61 ms   slowest 900 ms     9 slow\n",
-		"cloudflare: cloudflare-short over IPv4 (6 of 200 slow); cloudflare: cloudflare-short over IPv6 (9 of 200 slow)\n",
+		"\n  main line over IPv4   400 sent   median 58 ms   slowest 1,480 ms   6 slow in 5 batches\n" +
+			"  main line over IPv6   400 sent   median 61 ms   slowest 900 ms     9 slow in 8 batches\n",
+		"cloudflare: cloudflare-short over IPv4 (6 of 400 slow); cloudflare: cloudflare-short over IPv6 (9 of 400 slow)\n",
 	} {
 		if !strings.Contains(buf.String(), want) {
 			t.Errorf("want %q in\n%s", want, buf.String())
@@ -721,7 +721,7 @@ func TestShortRowsNameTheFamily(t *testing.T) {
 
 	buf.Reset()
 	NewPlain(&buf).Event(run.ShortDone{Target: "cloudflare-short", Family: "ipv6", Lines: rep.Short[1:]})
-	if want := "cloudflare-short  main line over IPv6  200 sent  "; !strings.HasPrefix(buf.String(), want) {
+	if want := "cloudflare-short  main line over IPv6  400 sent  "; !strings.HasPrefix(buf.String(), want) {
 		t.Errorf("plain line %q, want it to start with %q", buf.String(), want)
 	}
 
@@ -738,7 +738,7 @@ func TestFinalShortOnlyClean(t *testing.T) {
 	refused := batch(1, "debian-fastly", "fastly", "151.101.2.132", sim.Flows(8, 0, sim.OK)...)
 	refused.Refused = 429
 	for name, batches := range map[string][]*probe.Batch{"no batch": nil, "only a refused batch": {refused}} {
-		rep := shortReport(record.Short{Sent: 200, MedianMs: new(58.0), SlowestMs: new(91.0)})
+		rep := shortReport(record.Short{Sent: 400, Batches: 40, MedianMs: new(58.0), SlowestMs: new(91.0)})
 		rep.Batches = batches
 		var buf bytes.Buffer
 		Final(&buf, rep, false, false)

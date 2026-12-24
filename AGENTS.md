@@ -74,10 +74,14 @@ rules and thresholds.
 - **Respect the rate limits** in `config.RateLimitViolation` (ICMP 5/s,
   batches of at most 16) and `run.Options.Validate` (repeats of one target at
   least 15 s apart). Each `tcp_connect` target connects once per family per
-  run. `http_short` is the exception: at most 5 requests a second and 400 per
-  line, only with `--short` or when named. Faster probes get rate-limited by
-  CDNs and read as loss that is not there. Tests must not probe public hosts;
-  use `httptest` servers on loopback.
+  run. `http_short` is the exception: batches of at most 16, 10 requests a
+  second on average and 400 per line, only with `--short` or when named.
+  Faster probes get rate-limited by CDNs and read as loss that is not there.
+  Tests must not probe public hosts; use `httptest` servers on loopback.
+- **Short requests are judged by batch.** The requests of one batch run at the
+  same time, so one hiccup delays many of them. `internal/assess` needs slow
+  ones in 3 batches and compares lines by `Short.SlowBatches`; do not go back
+  to counting requests.
 - **A backup result counts only when `Retest.Line` or `Short.Line` is
   `LineProven`.** Never treat `LineUnproven` or an empty value as another
   line. The public addresses compared for it are never printed, logged or put

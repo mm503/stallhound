@@ -8,9 +8,11 @@ import (
 	"github.com/mm503/stallhound/internal/record"
 )
 
-// A line is affected when at least shortSlowMin of its short requests, and
-// at least shortSlowShare of them, were slow. Two lines differ when chance
-// alone would give such a difference less often than shortChance.
+// A line is affected when at least shortSlowShare of its short requests were
+// slow, in at least shortSlowMin batches: the requests of a batch run at the
+// same time, so one hiccup can delay many of them. Two lines differ when
+// chance alone would give such a difference in slow batches less often than
+// shortChance.
 const (
 	shortSlowMin   = 3
 	shortSlowShare = 0.01
@@ -18,12 +20,17 @@ const (
 )
 
 func affectedLine(s *record.Short) bool {
-	return s.Slow >= shortSlowMin && share(s.Slow, s.Sent) >= shortSlowShare
+	return s.SlowBatches >= shortSlowMin && share(s.Slow, s.Sent) >= shortSlowShare
+}
+
+// slowOf says how many requests of a line were slow, and in how many batches.
+func slowOf(s *record.Short) string {
+	return fmt.Sprintf("%d of %d, in %d of %d batches,", s.Slow, s.Sent, s.SlowBatches, s.Batches)
 }
 
 // chanceOfMore is the one-sided Fisher exact test: how likely line a would
-// have at least its number of slow requests if both lines were alike and
-// the slow ones fell on either by chance.
+// have at least its number of slow batches if both lines were alike and the
+// slow ones fell on either by chance.
 func chanceOfMore(aSlow, aSent, bSlow, bSent int) float64 {
 	choose := func(n, k int) float64 { // the logarithm of n over k
 		a, _ := math.Lgamma(float64(n + 1))
@@ -81,11 +88,11 @@ func shortRequests(shorts []record.Short) (vs []Verdict, hints []string) {
 			ev = append(ev, "only one line was tested, so the line cannot be told from the server")
 		case affectedLine(b):
 			seg = SegBothLines
-			ev = append(ev, fmt.Sprintf("the backup line delayed %d of %d as well, at the same time", b.Slow, b.Sent))
+			ev = append(ev, "the backup line delayed "+slowOf(b)+" as well, at the same time")
 		default:
 			seg = SegMainLine
-			p := chanceOfMore(m.Slow, m.Sent, b.Slow, b.Sent)
-			line := fmt.Sprintf("the backup line delayed %d of %d at the same time", b.Slow, b.Sent)
+			p := chanceOfMore(m.SlowBatches, m.Batches, b.SlowBatches, b.Batches)
+			line := "the backup line delayed " + slowOf(b) + " at the same time"
 			if p < shortChance {
 				conf = Medium
 			} else {
@@ -110,6 +117,6 @@ func shortEvidence(m *record.Short, to string) string {
 	if m.MedianMs == nil || m.SlowestMs == nil {
 		return fmt.Sprintf("none of the %d short requests to %s got a full answer", m.Sent, to)
 	}
-	return fmt.Sprintf("%d of %d short requests to %s took at least %d ms longer than the median of %.0f ms, or failed; the slowest answer took %.0f ms",
-		m.Slow, m.Sent, to, record.ShortSlowMs, *m.MedianMs, *m.SlowestMs)
+	return fmt.Sprintf("%d of %d short requests to %s, in %d of %d batches, took at least %d ms longer than the median of %.0f ms, or failed; the slowest answer took %.0f ms",
+		m.Slow, m.Sent, to, m.SlowBatches, m.Batches, record.ShortSlowMs, *m.MedianMs, *m.SlowestMs)
 }

@@ -8,9 +8,10 @@ import (
 	"github.com/mm503/stallhound/internal/record"
 )
 
+// short has each slow request in a batch of its own.
 func short(backup bool, line string, slow int) record.Short {
 	return record.Short{Target: "cloudflare-short", Group: "cloudflare", Family: "ipv4", Backup: backup, Line: line,
-		Sent: 200, Slow: slow, MedianMs: new(58.0), SlowestMs: new(1480.0)}
+		Sent: 200, Slow: slow, Batches: 20, SlowBatches: slow, MedianMs: new(58.0), SlowestMs: new(1480.0)}
 }
 
 // Every row of the design's verdict table.
@@ -24,7 +25,7 @@ func TestShortRequests(t *testing.T) {
 	}{
 		"main affected, clear difference": {[]record.Short{main(6), proven(0)}, assess.SegMainLine, assess.Medium, "6 of 200 short requests", ""},
 		"main affected, may be chance":    {[]record.Short{main(4), proven(0)}, assess.SegMainLine, assess.Low, "can be chance", ""},
-		"both affected":                   {[]record.Short{main(9), proven(3)}, assess.SegBothLines, assess.Low, "3 of 200 as well", ""},
+		"both affected":                   {[]record.Short{main(9), proven(3)}, assess.SegBothLines, assess.Low, "3 of 200, in 3 of 20 batches, as well", ""},
 		"one line":                        {[]record.Short{main(6)}, assess.SegUnknown, assess.Low, "only one line was tested", ""},
 		"backup unproven":                 {[]record.Short{main(6), short(true, record.LineUnproven, 0)}, assess.SegUnknown, assess.Low, "nothing shows", ""},
 		"only the backup affected":        {[]record.Short{main(0), proven(5)}, "", "", "", "backup line delayed 5 of 200"},
@@ -59,10 +60,36 @@ func TestShortRequestsNeedAShareToo(t *testing.T) {
 	}
 }
 
+// One hiccup delays many requests of a batch at once: that is one event, not
+// a pattern.
+func TestShortRequestsNeedSeveralBatches(t *testing.T) {
+	for slowBatches, want := range map[int]bool{1: false, 2: false, 3: true} {
+		s := short(false, "", 12)
+		s.SlowBatches = slowBatches
+		if res := assess.Assess(assess.Run{Short: []record.Short{s}}, th); res.Fault() != want {
+			t.Errorf("12 slow in %d batches: fault %v, want %v", slowBatches, res.Fault(), want)
+		}
+	}
+}
+
+// The lines are compared by their slow batches: 20 slow requests against 0
+// would be clear, but 3 slow batches of 20 against 0 can be chance.
+func TestShortLinesAreComparedByBatch(t *testing.T) {
+	s := short(false, "", 20)
+	s.SlowBatches = 3
+	v := expect(t, assess.Assess(assess.Run{Short: []record.Short{s, short(true, record.LineProven, 0)}}, th), 14, assess.SegMainLine, assess.Low)
+	ev := strings.Join(v.Evidence, "\n")
+	for _, want := range []string{"20 of 200 short requests to cloudflare-short, in 3 of 20 batches,", "0 of 200, in 0 of 20 batches,", "can be chance"} {
+		if !strings.Contains(ev, want) {
+			t.Errorf("evidence %q, want %q", ev, want)
+		}
+	}
+}
+
 // Every request dropped: there is no median, so the evidence says none got a
 // full answer and names no time.
 func TestShortAllDroppedHasNoMedian(t *testing.T) {
-	s := record.Short{Target: "cloudflare-short", Group: "cloudflare", Family: "ipv4", Sent: 200, Slow: 200, Failed: 200}
+	s := record.Short{Target: "cloudflare-short", Group: "cloudflare", Family: "ipv4", Sent: 200, Slow: 200, Failed: 200, Batches: 20, SlowBatches: 20}
 	res := assess.Assess(assess.Run{Short: []record.Short{s}}, th)
 	v := expect(t, res, 14, assess.SegUnknown, assess.Low)
 	if ev := strings.Join(v.Evidence, "\n"); !strings.Contains(ev, "none of the 200 short requests to cloudflare-short got a full answer") || strings.Contains(ev, "0 ms") {
@@ -102,13 +129,13 @@ func TestShortRequestsNameTheFamily(t *testing.T) {
 		over6(short(false, "", 0)), over6(short(true, record.LineProven, 5)),
 	}}, th)
 	v := expect(t, res, 14, assess.SegMainLine, assess.Medium)
-	if want := "6 of 200 short requests to cloudflare-short over IPv4 took"; !strings.Contains(v.Evidence[0], want) {
+	if want := "6 of 200 short requests to cloudflare-short over IPv4, in 6 of 20 batches, took"; !strings.Contains(v.Evidence[0], want) {
 		t.Errorf("evidence %q, want %q", v.Evidence, want)
 	}
 	if want := "5 of 200 short requests to cloudflare-short over IPv6;"; !strings.Contains(strings.Join(res.Suggestions, "\n"), want) {
 		t.Errorf("hints %q, want %q", res.Suggestions, want)
 	}
-	failed := record.Short{Target: "cloudflare-short", Group: "cloudflare", Family: "ipv6", Sent: 200, Slow: 200, Failed: 200}
+	failed := record.Short{Target: "cloudflare-short", Group: "cloudflare", Family: "ipv6", Sent: 200, Slow: 200, Failed: 200, Batches: 20, SlowBatches: 20}
 	res = assess.Assess(assess.Run{Short: []record.Short{short(false, "", 0), failed}}, th)
 	if want := "none of the 200 short requests to cloudflare-short over IPv6 got a full answer"; !res.Fault() || res.Verdicts[0].Evidence[0] != want {
 		t.Errorf("verdicts %+v, want evidence %q", res.Verdicts, want)

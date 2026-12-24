@@ -43,7 +43,7 @@ targets:
 	if err != nil {
 		t.Fatal(err)
 	}
-	p.Shorts[0].Requests, p.Shorts[0].Rate = requests, 200
+	p.Shorts[0].Requests, p.Shorts[0].Flows, p.Shorts[0].Rate = requests, 1, 200
 	r.Cfg, r.Env.Cfg = cfg, cfg
 	return r, p
 }

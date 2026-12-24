@@ -145,6 +145,12 @@ The cap on a single bad batch does not change.
 
 ## Part 2: the short-request check
 
+> Changed on 2026-12-24: the check now makes 400 requests per line, in batches
+> of 10 at the same time, one batch a second. A line is affected only with slow
+> requests in at least 3 batches, and the two lines are compared by slow
+> batches. The numbers below are the first version's; `docs/diagnosis.md` has
+> the current ones.
+
 ### What it does
 
 `stallhound --short` adds a new target kind, `http_short`, and one built-in:
