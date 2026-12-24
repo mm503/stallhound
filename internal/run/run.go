@@ -297,7 +297,7 @@ func (r *Runner) validate(ctx context.Context, st *runState, p Plan) Plan {
 	}
 	p.Downloads, p.Uploads, p.Longs = check(p.Downloads), check(p.Uploads), check(p.Longs)
 	noAddr := &familyCheck{lacking: map[string][]string{}, ok: map[string]bool{}}
-	p.Connects = r.connectFamilies(ctx, noAddr, p.Connects)
+	p.Connects = r.connectFamilies(ctx, st, noAddr, p.Connects)
 	if ctx.Err() != nil {
 		return p
 	}
@@ -368,7 +368,7 @@ func joinNames(names []string) string {
 // address in them: such a check cannot connect, and its failure would read
 // as a fault. Only a lookup is done, so the connect itself stays the first
 // one to the host; any other lookup error is left to the check to report.
-func (r *Runner) connectFamilies(ctx context.Context, noAddr *familyCheck, ts []*config.Target) []*config.Target {
+func (r *Runner) connectFamilies(ctx context.Context, st *runState, noAddr *familyCheck, ts []*config.Target) []*config.Target {
 	fams := make([][]string, len(ts))
 	var wg sync.WaitGroup
 	for i, t := range ts {
@@ -378,8 +378,11 @@ func (r *Runner) connectFamilies(ctx context.Context, noAddr *familyCheck, ts []
 		}
 		wg.Go(func() {
 			for _, f := range t.Families {
-				if r.hasAddress(ctx, host, f) {
+				var rsv *probe.ReservedError
+				if ok, err := r.hasAddress(ctx, host, f); ok {
 					fams[i] = append(fams[i], f)
+				} else if errors.As(err, &rsv) {
+					st.skip(fmt.Sprintf("%s (%s)", t.Name, famName(f)), rsv.Error())
 				} else if ctx.Err() == nil {
 					noAddr.add(f, t.Name)
 				}
@@ -398,20 +401,24 @@ func (r *Runner) connectFamilies(ctx context.Context, noAddr *familyCheck, ts []
 }
 
 // hasAddress reports whether host may have an address in family: false
-// only when the lookup says it has none.
-func (r *Runner) hasAddress(ctx context.Context, host, family string) bool {
+// only when the lookup says it has none, or none that is not reserved for
+// the second line. The error is the lookup's.
+func (r *Runner) hasAddress(ctx context.Context, host, family string) (bool, error) {
 	if a, err := netip.ParseAddr(host); err == nil {
-		return a.Unmap().Is4() == (family == "ipv4")
+		return a.Unmap().Is4() == (family == "ipv4"), nil
 	}
 	ips, err := r.Env.DNS.Lookup(ctx, host, family)
-	var na *probe.NoAddressError
+	var (
+		na  *probe.NoAddressError
+		rsv *probe.ReservedError
+	)
 	switch {
-	case errors.As(err, &na):
-		return false
+	case errors.As(err, &na), errors.As(err, &rsv):
+		return false, err
 	case err != nil:
-		return ctx.Err() == nil
+		return ctx.Err() == nil, err
 	}
-	return len(ips) > 0
+	return len(ips) > 0, nil
 }
 
 func famName(f string) string {
