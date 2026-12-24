@@ -2,6 +2,7 @@ package probe
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/netip"
 	"net/url"
@@ -63,11 +64,12 @@ func (l *shortLine) result(t *config.Target, host, family string) record.Short {
 		Sent: l.done, Slow: l.failed, Failed: l.failed}
 	if n := len(l.ttfb); n > 0 {
 		slices.Sort(l.ttfb)
-		s.MedianMs, s.SlowestMs = (l.ttfb[(n-1)/2]+l.ttfb[n/2])/2, l.ttfb[n-1]
-	}
-	for _, v := range l.ttfb {
-		if v-s.MedianMs >= record.ShortSlowMs {
-			s.Slow++
+		median, slowest := (l.ttfb[(n-1)/2]+l.ttfb[n/2])/2, l.ttfb[n-1]
+		s.MedianMs, s.SlowestMs = &median, &slowest
+		for _, v := range l.ttfb {
+			if v-median >= record.ShortSlowMs {
+				s.Slow++
+			}
 		}
 	}
 	return s
@@ -81,6 +83,12 @@ func (l *shortLine) result(t *config.Target, host, family string) record.Short {
 func (e *Env) RunShort(ctx context.Context, t *config.Target, family string, progress func(backup bool, done, total int)) (*ShortResult, error) {
 	p, err := e.prepare(ctx, t, family)
 	if err != nil {
+		// A refused preparing request refuses the target, as a refused
+		// request of the check does.
+		var se *StatusError
+		if errors.As(err, &se) && backOffStatus(se.Code) {
+			return &ShortResult{Refused: se.Code}, nil
+		}
 		return nil, err
 	}
 	u, err := url.Parse(p.url)
@@ -99,11 +107,11 @@ func (e *Env) RunShort(ctx context.Context, t *config.Target, family string, pro
 	defer tick.Stop()
 	var wg sync.WaitGroup
 	for i := range total {
-		if i > 0 {
-			select {
-			case <-tick.C:
-			case <-ctx.Done():
-			}
+		// Request 0 waits for a tick too: the preparing request was just
+		// sent, and without this the first second would carry one more.
+		select {
+		case <-tick.C:
+		case <-ctx.Done():
 		}
 		if ctx.Err() != nil || lines[0].refusal() != 0 {
 			break

@@ -252,10 +252,13 @@ type Short struct {
 	Sent   int    `json:"sent"`
 	// Slow counts the requests at least ShortSlowMs over the median and the
 	// Failed ones, which never got their whole answer.
-	Slow      int     `json:"slow"`
-	Failed    int     `json:"failed,omitempty"`
-	MedianMs  float64 `json:"median_ms"`  // dial start to first byte
-	SlowestMs float64 `json:"slowest_ms"` // of the requests that were answered
+	Slow   int `json:"slow"`
+	Failed int `json:"failed,omitempty"`
+	// MedianMs and SlowestMs are from dial start to first byte, over the
+	// requests that were answered. Both are nil when none was: an absent
+	// time is not zero.
+	MedianMs  *float64 `json:"median_ms,omitempty"`
+	SlowestMs *float64 `json:"slowest_ms,omitempty"`
 }
 
 // Follow-up test kinds.

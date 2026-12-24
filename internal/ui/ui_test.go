@@ -637,7 +637,7 @@ func shortReport(lines ...record.Short) *run.Report {
 
 func TestFinalShortOneLine(t *testing.T) {
 	var buf bytes.Buffer
-	Final(&buf, shortReport(record.Short{Sent: 200, Slow: 6, Failed: 1, MedianMs: 58, SlowestMs: 1480}), false, false)
+	Final(&buf, shortReport(record.Short{Sent: 200, Slow: 6, Failed: 1, MedianMs: new(58.0), SlowestMs: new(1480.0)}), false, false)
 	golden(t, "final_short_one_line", buf.String())
 }
 
@@ -645,7 +645,7 @@ func TestPlainShort(t *testing.T) {
 	var buf bytes.Buffer
 	p := NewPlain(&buf)
 	p.Event(run.ShortProgress{Target: "cloudflare-short", Done: 3, Total: 200}) // no line of its own
-	p.Event(run.ShortDone{Target: "cloudflare-short", Lines: shortReport(record.Short{Sent: 200, Slow: 6, MedianMs: 58, SlowestMs: 1480}).Short})
+	p.Event(run.ShortDone{Target: "cloudflare-short", Lines: shortReport(record.Short{Sent: 200, Slow: 6, MedianMs: new(58.0), SlowestMs: new(1480.0)}).Short})
 	if want := "cloudflare-short  main line  200 sent  median 58 ms  slowest 1,480 ms  6 slow\n"; !strings.HasSuffix(buf.String(), want) || strings.Count(buf.String(), "\n") != 1 {
 		t.Errorf("got %q, want one line ending in %q", buf.String(), want)
 	}
@@ -666,5 +666,14 @@ func TestLiveShortProgress(t *testing.T) {
 	l.Event(run.ShortDone{Target: "cloudflare-short"})
 	if l.drawn != 0 {
 		t.Errorf("%d rows left after the check ended", l.drawn)
+	}
+}
+
+// Requests none of which was answered: the line has no times to show.
+func TestFinalShortNoAnswers(t *testing.T) {
+	var buf bytes.Buffer
+	Final(&buf, shortReport(record.Short{Sent: 5, Slow: 5, Failed: 5}), false, false)
+	if out := buf.String(); !strings.Contains(out, "no answers") || strings.Contains(out, "0 ms") {
+		t.Errorf("final screen:\n%s", out)
 	}
 }
