@@ -2,6 +2,7 @@ package ui
 
 import (
 	"bytes"
+	"cmp"
 	"flag"
 	"io"
 	"net"
@@ -621,7 +622,7 @@ func shortReport(lines ...record.Short) *run.Report {
 	rep := report(false)
 	for i := range lines {
 		l := &lines[i]
-		l.Target, l.Host, l.Group, l.Family = "cloudflare-short", "speed.cloudflare.com", "cloudflare", "ipv4"
+		l.Target, l.Host, l.Group, l.Family = "cloudflare-short", "speed.cloudflare.com", "cloudflare", cmp.Or(l.Family, "ipv4")
 	}
 	rep.Short = lines
 	var ab []assess.Batch
@@ -669,11 +670,11 @@ func TestLiveShortProgress(t *testing.T) {
 	}
 }
 
-// Requests none of which was answered: the line has no times to show.
+// Requests none of which got a full answer: the line has no times to show.
 func TestFinalShortNoAnswers(t *testing.T) {
 	var buf bytes.Buffer
 	Final(&buf, shortReport(record.Short{Sent: 5, Slow: 5, Failed: 5}), false, false)
-	if out := buf.String(); !strings.Contains(out, "no answers") || strings.Contains(out, "0 ms") {
+	if out := buf.String(); !strings.Contains(out, "no full answers") || strings.Contains(out, "0 ms") {
 		t.Errorf("final screen:\n%s", out)
 	}
 }
@@ -699,4 +700,52 @@ func TestFinalShortDroppedBackup(t *testing.T) {
 	var buf bytes.Buffer
 	Final(&buf, rep, false, false)
 	golden(t, "final_short_dropped", buf.String())
+}
+
+// Results over both IP families: every row says which one it is about.
+func TestShortRowsNameTheFamily(t *testing.T) {
+	rep := shortReport(
+		record.Short{Sent: 200, Slow: 6, MedianMs: new(58.0), SlowestMs: new(1480.0)},
+		record.Short{Family: "ipv6", Sent: 200, Slow: 9, MedianMs: new(61.0), SlowestMs: new(900.0)})
+	var buf bytes.Buffer
+	Final(&buf, rep, false, false)
+	for _, want := range []string{
+		"\n  main line over IPv4   200 sent   median 58 ms   slowest 1,480 ms   6 slow\n" +
+			"  main line over IPv6   200 sent   median 61 ms   slowest 900 ms     9 slow\n",
+		"cloudflare: cloudflare-short over IPv4 (6 of 200 slow); cloudflare: cloudflare-short over IPv6 (9 of 200 slow)\n",
+	} {
+		if !strings.Contains(buf.String(), want) {
+			t.Errorf("want %q in\n%s", want, buf.String())
+		}
+	}
+
+	buf.Reset()
+	NewPlain(&buf).Event(run.ShortDone{Target: "cloudflare-short", Family: "ipv6", Lines: rep.Short[1:]})
+	if want := "cloudflare-short  main line over IPv6  200 sent  "; !strings.HasPrefix(buf.String(), want) {
+		t.Errorf("plain line %q, want it to start with %q", buf.String(), want)
+	}
+
+	main := progressRow(run.ShortProgress{Target: "cloudflare-short", Family: "ipv6", Done: 5, Total: 10})
+	backup := progressRow(run.ShortProgress{Target: "cloudflare-short", Family: "ipv6", Backup: true, Done: 5, Total: 10})
+	if !strings.Contains(main, "main line over IPv6 ") || !strings.Contains(backup, "backup line over IPv6 ") || len(main) != len(backup) {
+		t.Errorf("live rows do not name the family, or do not line up:\n%s\n%s", main, backup)
+	}
+}
+
+// Only the short requests finished and found nothing: the screen says what
+// that covers, and does not suggest --repeat, which never repeats them.
+func TestFinalShortOnlyClean(t *testing.T) {
+	refused := batch(1, "debian-fastly", "fastly", "151.101.2.132", sim.Flows(8, 0, sim.OK)...)
+	refused.Refused = 429
+	for name, batches := range map[string][]*probe.Batch{"no batch": nil, "only a refused batch": {refused}} {
+		rep := shortReport(record.Short{Sent: 200, MedianMs: new(58.0), SlowestMs: new(91.0)})
+		rep.Batches = batches
+		var buf bytes.Buffer
+		Final(&buf, rep, false, false)
+		want := "Verdict   No fault found\n" +
+			"          This covers the short requests only; to look again: stallhound check --short --no-controls cloudflare-short\n"
+		if out := buf.String(); !strings.Contains(out, want) || strings.Contains(out, "--repeat") {
+			t.Errorf("%s: want %q, and no --repeat, in\n%s", name, want, out)
+		}
+	}
 }

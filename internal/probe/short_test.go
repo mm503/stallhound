@@ -223,11 +223,11 @@ func TestShortOverBothLines(t *testing.T) {
 		t.Fatalf("result = %+v, %v; want two lines", res, err)
 	}
 	m, s := res.Lines[0], res.Lines[1]
-	if m.Backup || m.Sent != 20 || m.Slow != 4 {
+	if m.Backup || m.Sent != 20 || m.Slow != 4 || m.Server != "" {
 		t.Errorf("main line = %+v, want 4 of 20 slow", m)
 	}
-	if !s.Backup || s.Sent != 20 || s.Slow != 0 || s.Line != record.LineProven {
-		t.Errorf("backup line = %+v, want none slow, and proven", s)
+	if !s.Backup || s.Sent != 20 || s.Slow != 0 || s.Line != record.LineProven || s.Server != "127.0.0.1" {
+		t.Errorf("backup line = %+v, want none slow, proven, and the server address it used", s)
 	}
 	// People share the output: it must not hold their public addresses.
 	if all := fmt.Sprintf("%+v %s", res, log.String()); strings.Contains(all, a) || strings.Contains(all, b) {

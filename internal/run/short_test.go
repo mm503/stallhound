@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -153,5 +154,32 @@ func TestShortBackupOnTheSameLineIsExplained(t *testing.T) {
 	}
 	if got := fmt.Sprint(rep.Skipped); !strings.Contains(got, "{short requests to short over the backup line both tests would use the same line") {
 		t.Errorf("skipped = %s", got)
+	}
+}
+
+// With one IP family the events leave it out; with two they name it, so the
+// printed rows can be told apart.
+func TestShortEventsNameTheFamilyOfTwo(t *testing.T) {
+	for _, fams := range [][]string{{"ipv4"}, {"ipv4", "ipv6"}} {
+		r, p := shortRunner(t, 5, func(int32, http.ResponseWriter) bool { return false })
+		tg := p.Shorts[0]
+		tg.Families = fams // the server has no IPv6 address, so that check ends with no result
+		r.shortRequests(context.Background(), &runState{r: r, rep: &Report{}, once: map[string]bool{}}, p.Shorts)
+		var progress, done []string
+		for _, e := range r.Sink.(*events).got {
+			switch e := e.(type) {
+			case ShortProgress:
+				progress = append(progress, e.Family)
+			case ShortDone:
+				done = append(done, e.Family)
+			}
+		}
+		want := fams
+		if len(fams) == 1 {
+			want = []string{""}
+		}
+		if !slices.Equal(done, want) || len(progress) != 5 || progress[0] != want[0] {
+			t.Errorf("%v: families of the ends %q, of the progress %q; want %q", fams, done, progress, want)
+		}
 	}
 }

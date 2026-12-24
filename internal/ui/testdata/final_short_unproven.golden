@@ -9,8 +9,8 @@ cloudflare-down  5.94 Gbps  ok
 leaseweb-dal     5.94 Gbps  ok
 
 Short requests   speed.cloudflare.com
-  main line     200 sent   median 58 ms   slowest 1,480 ms   6 slow
-  backup line   200 sent   no answers                        200 slow (200 of them unanswered; not shown to use the backup line)
+  main line     200 sent   median 58 ms      slowest 1,480 ms   6 slow
+  backup line   200 sent   no full answers                      200 slow (200 of them failed; not shown to use the backup line)
 
 Verdict   Delayed short requests (pattern 14)
 Where     Unknown

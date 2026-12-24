@@ -59,13 +59,58 @@ func TestShortRequestsNeedAShareToo(t *testing.T) {
 	}
 }
 
-// Every request dropped: there is no median, so the evidence says none was
-// answered and names no time.
+// Every request dropped: there is no median, so the evidence says none got a
+// full answer and names no time.
 func TestShortAllDroppedHasNoMedian(t *testing.T) {
 	s := record.Short{Target: "cloudflare-short", Group: "cloudflare", Family: "ipv4", Sent: 200, Slow: 200, Failed: 200}
 	res := assess.Assess(assess.Run{Short: []record.Short{s}}, th)
 	v := expect(t, res, 14, assess.SegUnknown, assess.Low)
-	if ev := strings.Join(v.Evidence, "\n"); !strings.Contains(ev, "none of the 200 short requests to cloudflare-short was answered") || strings.Contains(ev, "0 ms") {
+	if ev := strings.Join(v.Evidence, "\n"); !strings.Contains(ev, "none of the 200 short requests to cloudflare-short got a full answer") || strings.Contains(ev, "0 ms") {
 		t.Errorf("evidence %q", ev)
+	}
+}
+
+// The backup line's requests to a reserved address went to another server:
+// the evidence says what that leaves open, and the confidence stays.
+func TestShortBackupAtAnotherServer(t *testing.T) {
+	const other = "went to another server address, so a fault at the main line's servers would look the same"
+	for name, c := range map[string]struct {
+		server     string
+		slow       int // over the backup line
+		seg, conf  string
+		mentionsIt bool
+	}{
+		"source_ip":     {"", 0, assess.SegMainLine, assess.Medium, false},
+		"addresses":     {"172.67.70.1", 0, assess.SegMainLine, assess.Medium, true},
+		"both affected": {"172.67.70.1", 5, assess.SegBothLines, assess.Low, false},
+	} {
+		b := short(true, record.LineProven, c.slow)
+		b.Server = c.server
+		v := expect(t, assess.Assess(assess.Run{Short: []record.Short{short(false, "", 9), b}}, th), 14, c.seg, c.conf)
+		if ev := strings.Join(v.Evidence, "\n"); strings.Contains(ev, other) != c.mentionsIt {
+			t.Errorf("%s: evidence %q; mentions the other server: want %v", name, ev, c.mentionsIt)
+		}
+	}
+}
+
+// With results over both IP families, the evidence and the hint say which one
+// they are about.
+func TestShortRequestsNameTheFamily(t *testing.T) {
+	over6 := func(s record.Short) record.Short { s.Family = "ipv6"; return s }
+	res := assess.Assess(assess.Run{Short: []record.Short{
+		short(false, "", 6), short(true, record.LineProven, 0),
+		over6(short(false, "", 0)), over6(short(true, record.LineProven, 5)),
+	}}, th)
+	v := expect(t, res, 14, assess.SegMainLine, assess.Medium)
+	if want := "6 of 200 short requests to cloudflare-short over IPv4 took"; !strings.Contains(v.Evidence[0], want) {
+		t.Errorf("evidence %q, want %q", v.Evidence, want)
+	}
+	if want := "5 of 200 short requests to cloudflare-short over IPv6;"; !strings.Contains(strings.Join(res.Suggestions, "\n"), want) {
+		t.Errorf("hints %q, want %q", res.Suggestions, want)
+	}
+	failed := record.Short{Target: "cloudflare-short", Group: "cloudflare", Family: "ipv6", Sent: 200, Slow: 200, Failed: 200}
+	res = assess.Assess(assess.Run{Short: []record.Short{short(false, "", 0), failed}}, th)
+	if want := "none of the 200 short requests to cloudflare-short over IPv6 got a full answer"; !res.Fault() || res.Verdicts[0].Evidence[0] != want {
+		t.Errorf("verdicts %+v, want evidence %q", res.Verdicts, want)
 	}
 }
