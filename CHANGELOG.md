@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.2.8](https://github.com/mm503/stallhound/compare/v0.2.7...v0.2.8) (2026-12-24)
+
+
+### Features
+
+* send short requests to 1.1.1.1, over the line the router has active ([7390f73](https://github.com/mm503/stallhound/commit/7390f73bb8be2dd3ee78346e0bbdd0c4c4504e3c))
+
 ## [0.2.7](https://github.com/mm503/stallhound/compare/v0.2.6...v0.2.7) (2026-12-24)
 
 
