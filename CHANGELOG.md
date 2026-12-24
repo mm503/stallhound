@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.2.9](https://github.com/mm503/stallhound/compare/v0.2.8...v0.2.9) (2026-12-24)
+
+
+### Features
+
+* show each batch of short requests live ([d7b389a](https://github.com/mm503/stallhound/commit/d7b389ae3e4bf4ca76433168663de1211f2f0f5a))
+
 ## [0.2.8](https://github.com/mm503/stallhound/compare/v0.2.7...v0.2.8) (2026-12-24)
 
 
