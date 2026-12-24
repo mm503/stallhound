@@ -258,6 +258,11 @@ type Short struct {
 	// Failed ones, which never got their whole answer.
 	Slow   int `json:"slow"`
 	Failed int `json:"failed,omitempty"`
+	// Batches is how many groups of parallel requests were sent, and
+	// SlowBatches in how many of them a request was slow. One moment's
+	// trouble can delay a whole batch, so this counts the moments.
+	Batches     int `json:"batches"`
+	SlowBatches int `json:"slow_batches"`
 	// MedianMs and SlowestMs are from dial start to first byte, over the
 	// requests that were answered. Both are nil when none was: an absent
 	// time is not zero.

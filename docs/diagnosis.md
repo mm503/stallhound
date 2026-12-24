@@ -243,8 +243,10 @@ groups were clean: a test server can be slow by itself. Then:
 `--short` finds a fault that downloads and pings miss: a few percent of small
 requests wait for a lost packet to be sent again. A request is **slow** when its
 first byte takes at least 150 ms longer than the median of its own line, or when
-it fails or times out. A line is **affected** when at least 3 of its requests,
-and at least 1%, were slow.
+it fails or times out. Requests go out in batches of ten at the same time, one
+batch a second. A line is **affected** when at least 1% of its requests were
+slow, in at least 3 different batches: one hiccup can delay a whole batch, and
+that is one event, not a pattern.
 
 | Main line | Backup line | Segment | Confidence |
 | --- | --- | --- | --- |
@@ -265,21 +267,21 @@ With `addresses` the backup requests go to another server address. When the
 verdict names the main line, the evidence then says that a fault at the main
 line's servers would look the same. The confidence stays as in the table.
 
-"Unlikely to be chance" is a one-sided Fisher exact test on the two slow counts,
-below 0.05. With 200 requests over each line that takes 5 slow against 0, 7
-against 1 or 9 against 2.
+"Unlikely to be chance" is a one-sided Fisher exact test, below 0.05, on how many
+batches of each line had a slow request. With 40 batches over each line that
+takes 5 against 0, 7 against 1 or 8 against 2.
 
-What 200 requests can show, if slow requests are independent:
+What 400 requests in 40 batches can show, if slow requests are independent:
 
 | True share of slow requests | Chance the line is called affected |
 | --- | --- |
 | 0.15% | 0.4% |
-| 0.5% | 8% |
-| 1% | 32% |
-| 2.5% | 88% |
-| 5% | 99.8% |
+| 0.5% | 14% |
+| 1% | 57% |
+| 2.5% | 99% |
+| 5% | over 99.9% |
 
-So a clean result means fewer than 3 slow requests were seen in 200, not that
+So a clean result means that few or no slow requests were seen in 400, not that
 the line has no delays.
 
 ### The confidence cap

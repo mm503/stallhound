@@ -154,7 +154,8 @@ type Target struct {
 	Duration Duration `yaml:"duration"`
 	RateMbps float64  `yaml:"rate_mbps"`
 	// Rate is, per second, the ICMP packets of this target across both sizes,
-	// or the requests of an http_short one across both internet lines.
+	// or the requests of an http_short one across both internet lines, on
+	// average: it sends them Flows at a time.
 	Rate float64 `yaml:"rate"`
 	// Requests is how many requests http_short makes over each line.
 	Requests int `yaml:"requests"`
@@ -282,8 +283,9 @@ func (t *Target) applyDefaults() {
 	case KindICMP:
 		defN(&t.Rate, 5)
 	case KindHTTPShort:
-		defN(&t.Requests, 200)
-		defN(&t.Rate, 5)
+		defN(&t.Requests, 400)
+		defN(&t.Flows, 10)
+		defN(&t.Rate, maxShortRate)
 		defN(&t.Timeout, Duration(5*time.Second))
 	case KindTCPConnect:
 		defN(&t.Timeout, Duration(5*time.Second))
@@ -503,7 +505,11 @@ const (
 const (
 	minShortRequests = 100
 	maxShortRequests = 400
+	maxShortRate     = 10 // a second, on average
 )
+
+// maxFlows is how many connections may open at once.
+const maxFlows = 16
 
 // checkRanges refuses counts, rates and durations that are zero or less
 // once the defaults are in: the probes use them as slice lengths, deadlines
@@ -518,7 +524,7 @@ func (t *Target) checkRanges() error {
 	switch t.Kind {
 	case KindHTTPParallel:
 		if t.Flows < 1 {
-			return fmt.Errorf("flows %d: must be between 1 and 16", t.Flows)
+			return fmt.Errorf("flows %d: must be between 1 and %d", t.Flows, maxFlows)
 		}
 		return positive("timeout", t.Timeout)
 	case KindHTTPLong:
@@ -533,8 +539,11 @@ func (t *Target) checkRanges() error {
 		if t.Requests < minShortRequests {
 			return fmt.Errorf("requests %d: must be between %d and %d", t.Requests, minShortRequests, maxShortRequests)
 		}
+		if t.Flows < 1 {
+			return fmt.Errorf("flows %d: must be between 1 and %d", t.Flows, maxFlows)
+		}
 		if t.Rate <= 0 {
-			return fmt.Errorf("rate %g: must be above zero, and at most 5 per second", t.Rate)
+			return fmt.Errorf("rate %g: must be above zero, and at most %d per second", t.Rate, maxShortRate)
 		}
 		return positive("timeout", t.Timeout)
 	case KindICMP:
@@ -555,15 +564,18 @@ func (t *Target) RateLimitViolation() string {
 			return fmt.Sprintf("icmp rate %.1f/s exceeds 5/s; resolvers and CDNs rate-limit faster probes", t.Rate)
 		}
 	case KindHTTPShort:
-		if t.Rate > 5 {
-			return fmt.Sprintf("%.1f requests/s exceeds 5/s; content networks rate-limit faster probes", t.Rate)
+		if t.Rate > maxShortRate {
+			return fmt.Sprintf("%.1f requests/s exceeds %d/s; content networks rate-limit faster probes", t.Rate, maxShortRate)
+		}
+		if t.Flows > maxFlows {
+			return fmt.Sprintf("%d requests at once exceeds %d; connection bursts trip SYN rate limits", t.Flows, maxFlows)
 		}
 		if t.Requests > maxShortRequests {
 			return fmt.Sprintf("%d requests exceeds %d per line; servers limit how often one address may ask", t.Requests, maxShortRequests)
 		}
 	case KindHTTPParallel:
-		if t.Flows > 16 {
-			return fmt.Sprintf("%d flows per batch exceeds 16; connection bursts trip SYN rate limits", t.Flows)
+		if t.Flows > maxFlows {
+			return fmt.Sprintf("%d flows per batch exceeds %d; connection bursts trip SYN rate limits", t.Flows, maxFlows)
 		}
 	}
 	return ""

@@ -96,15 +96,15 @@ target came from.
 | `families` | all but `ndt7` | `[ipv4, ipv6]`, or `[ipv4]` with `ipv6: false` | IP families to probe, as separate batches |
 | `url` | `http_parallel`, `http_long`, `upload`, `http_short` | required | `http://` or `https://` |
 | `auth` | `http_parallel`, `http_long` | none | `ghcr_anonymous`: fetch an anonymous pull token for a `https://ghcr.io/v2/<repo>/blobs/<digest>` URL |
-| `flows` | `http_parallel` | `8` | Connections per batch, from 1 to 16 (`-n` overrides it) |
+| `flows` | `http_parallel`, `http_short` | `8`, `10` | Connections per batch, from 1 to 16 (`-n` overrides it for `http_parallel`) |
 | `range` | `http_parallel` | `20MiB` | Bytes requested per connection (`--size` overrides it, and also rewrites a `bytes=` query parameter in the URL, as in cloudflare's `__down?bytes=N`, which ignores Range) |
 | `timeout` | `http_parallel`, `upload`, `tcp_connect`, `http_short` | `15s`, `30s`, `5s`, `5s` | Per-connection deadline. Must be above zero |
-| `requests` | `http_short` | `200` | Requests over each internet line, from 100 to 400 |
+| `requests` | `http_short` | `400` | Requests over each internet line, from 100 to 400 |
 | `duration` | `http_long` | `60s` | How long the connection is held. Must be above zero |
 | `rate_mbps` | `http_long` | `200` | Download rate cap. Must be above zero |
 | `size` | `upload` | `20MiB` | Bytes posted (`--size` overrides it) |
 | `addr` | `icmp`, `tcp_connect` | required | Host for `icmp`; `host:port` for `tcp_connect` |
-| `rate` | `icmp`, `http_short` | `5` | Echoes per second, shared between the 56-byte and 1472-byte sizes; or requests per second, shared between the internet lines. Above zero, at most 5 |
+| `rate` | `icmp`, `http_short` | `5`, `10` | Echoes per second, shared between the 56-byte and 1472-byte sizes; or requests per second on average, shared between the internet lines: with 10 `flows`, one batch a second. Above zero, at most 5 for `icmp` and 10 for `http_short` |
 | `tls` | `tcp_connect` | on for port 443 | Force or skip the TLS handshake |
 
 ### Kinds
@@ -115,7 +115,7 @@ target came from.
 | `http_long` | With `--long` | One connection held for `duration` at `rate_mbps` |
 | `upload` | After the downloads of each round, `--repeat` times, unless `--no-up` | HTTP POST of `size` bytes to a sink |
 | `ndt7` | With `--ndt7` | M-Lab NDT download and upload. The run prints the speeds; the server's retransmission ratio is measured but not used in the verdict |
-| `http_short` | With `--short` or when named, once, before the downloads | `requests` small requests, each on a new connection, over the main line and, with the `alt_path` plugin, the backup line in turn. Counts the slow ones. The URL should be a small page; one that reports the public address a request came from in a line `ip=…`, as Cloudflare's `/cdn-cgi/trace` does, also shows which line was used |
+| `http_short` | With `--short` or when named, once, before the downloads | `requests` small requests, each on a new connection, in batches of `flows` at the same time. With the `alt_path` plugin, as many over the backup line, the batches taking turns. Counts the slow ones. The URL should be a small page; one that reports the public address a request came from in a line `ip=…`, as Cloudflare's `/cdn-cgi/trace` does, also shows which line was used |
 | `icmp` | Before and during the batches of its `group` | Echo at 56 and 1472 bytes (1452 over IPv6), Don't Fragment set on the large size. Gives the idle baseline, then the latency and loss under load |
 | `tcp_connect` | Once per family, alongside the first download batch | Full TCP connect, plus TLS where applicable |
 
@@ -146,14 +146,14 @@ target or option that breaks them:
 | --- | --- |
 | `icmp` target | `rate` above 5 per second |
 | `http_parallel` target, or `-n` | more than 16 flows per batch |
-| `http_short` target | `rate` above 5 per second, or more than 400 requests |
+| `http_short` target | `rate` above 10 per second, more than 16 `flows`, or more than 400 requests |
 | `--every` | below 15 s between repeats of one target |
 
 Each `tcp_connect` target connects once per family per run. `http_short` is the
 one kind that connects to a server many times, which is why it runs only with
 `--short` or when named.
 Each of its requests uses its own local port, so `capture.port_range` must have
-as many ports as it makes requests: 400 by default with two lines.
+as many ports as it makes requests: 800 by default with two lines.
 
 ## `plugins`
 

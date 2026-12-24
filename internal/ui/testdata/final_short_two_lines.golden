@@ -9,15 +9,15 @@ cloudflare-down  5.94 Gbps  ok
 leaseweb-dal     5.94 Gbps  ok
 
 Short requests   speed.cloudflare.com
-  main line     200 sent   median 58 ms   slowest 1,480 ms   6 slow
-  backup line   200 sent   median 71 ms   slowest 96 ms      0 slow
+  main line     400 sent   median 58 ms   slowest 1,480 ms   6 slow in 5 batches
+  backup line   400 sent   median 71 ms   slowest 96 ms      0 slow
 
 Verdict   Delayed short requests (pattern 14)
 Where     Your main line, or its provider's path to that content network
 How sure  medium
-Affected  cloudflare: cloudflare-short (6 of 200 slow)
-Because   - 6 of 200 short requests to cloudflare-short took at least 150 ms longer than the median of 58 ms, or failed; the slowest answer took 1480 ms
-          - the backup line delayed 0 of 200 at the same time
+Affected  cloudflare: cloudflare-short (6 of 400 slow)
+Because   - 6 of 400 short requests to cloudflare-short, in 5 of 40 batches, took at least 150 ms longer than the median of 58 ms, or failed; the slowest answer took 1480 ms
+          - the backup line delayed 0 of 400, in 0 of 40 batches, at the same time
 
 Next      stallhound check --short
 Moved     1.9 GB in 41 s

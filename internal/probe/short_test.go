@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"net/netip"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -25,8 +26,83 @@ func shortEnv(t *testing.T, link string, requests int) (*Env, *config.Target) {
 	t.Helper()
 	e := testEnv(t, fmt.Sprintf("  - {name: s, group: g, kind: http_short, url: %q, families: [ipv4]}\n", link))
 	c := *e.Cfg.Target("s")
-	c.Requests, c.Rate, c.Timeout = requests, 200, config.Duration(2*time.Second)
+	c.Requests, c.Flows, c.Rate, c.Timeout = requests, 1, 200, config.Duration(2*time.Second)
 	return e, &c
+}
+
+// The requests of a batch are open at the same time, the batches start a
+// batch's share of the rate apart, and the slow batches are counted too.
+func TestShortSendsParallelBatches(t *testing.T) {
+	var mu sync.Mutex
+	var at []time.Time
+	open, most := 0, 0
+	srv := page(t, func(n int32, _ http.ResponseWriter) bool {
+		if n == 1 { // the preparing request
+			return false
+		}
+		mu.Lock()
+		at = append(at, time.Now())
+		open++
+		most = max(most, open)
+		mu.Unlock()
+		wait := 60 * time.Millisecond
+		if n == 3 || n == 4 || n == 13 { // two in the first batch, one in the third
+			wait = 400 * time.Millisecond
+		}
+		time.Sleep(wait)
+		mu.Lock()
+		open--
+		mu.Unlock()
+		return false
+	})
+	e, tg := shortEnv(t, srv.URL, 18)
+	tg.Flows, tg.Rate = 5, 10 // a batch every 500 ms, the last one of 3
+	res, err := e.RunShort(context.Background(), tg, "ipv4", nil, nil)
+	if err != nil || len(res.Lines) != 1 {
+		t.Fatalf("result = %+v, %v", res, err)
+	}
+	if s := res.Lines[0]; s.Sent != 18 || s.Slow != 3 || s.Batches != 4 || s.SlowBatches != 2 {
+		t.Errorf("result = %+v; want 18 sent, 3 slow, in 2 of 4 batches", s)
+	}
+	if len(at) != 18 {
+		t.Fatalf("%d requests, want 18", len(at))
+	}
+	if most != 5 {
+		t.Errorf("at most %d requests were open at once, want 5", most)
+	}
+	for i := 5; i < len(at); i += 5 {
+		if gap := at[i].Sub(at[i-1]); gap < 250*time.Millisecond {
+			t.Errorf("batch %d started %s after the one before it, want about 500 ms", i/5, gap)
+		}
+	}
+}
+
+// Whole batches take turns between the lines.
+func TestShortBatchesAlternateBetweenLines(t *testing.T) {
+	const a, b = "203.0.113.7", "198.51.100.9"
+	var n atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		i := int(n.Add(1)) - 1
+		// The preparing request and the line proof's two, then batches of 4.
+		if i == 2 || i > 2 && (i-3)/4%2 == 1 {
+			io.WriteString(w, "ip="+b+"\n")
+			return
+		}
+		io.WriteString(w, "ip="+a+"\n")
+	}))
+	t.Cleanup(srv.Close)
+	e, tg := shortEnv(t, srv.URL, 12)
+	tg.Flows, tg.Rate = 4, 40
+	backup := &Backup{Server: netip.MustParseAddr("127.0.0.1"), TraceURL: srv.URL}
+	res, err := e.RunShort(context.Background(), tg, "ipv4", backup, nil)
+	if err != nil || len(res.Lines) != 2 || res.Lines[1].Line != record.LineProven {
+		t.Fatalf("result = %+v, %v; want two lines, proven", res, err)
+	}
+	for _, l := range res.Lines {
+		if l.Sent != 12 || l.Batches != 3 || l.SlowBatches != 0 {
+			t.Errorf("line = %+v, want 12 requests in 3 batches", l)
+		}
+	}
 }
 
 // page serves a small page; nth handles the nth connection itself when it

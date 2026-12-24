@@ -45,12 +45,15 @@ targets:
   #
   # Many small requests, to find a few that are delayed. It runs with --short
   # or when named.
-  # requests is per internet line, from 100 to 400. Use a small page:
+  # requests is per internet line, from 100 to 400, sent flows at a time and
+  # rate a second on average. Use a small page:
   # - name: short-example
   #   group: example
   #   kind: http_short
   #   url: https://example.com/a-small-page
-  #   requests: 200
+  #   requests: 400
+  #   flows: 10
+  #   rate: 10
 
 # Optional plugins. Each one needs something outside this computer, and none
 # has been checked against real hardware yet.
