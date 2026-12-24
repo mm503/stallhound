@@ -7,6 +7,7 @@ verdict. Nothing is stored between runs.
 ```text
 check ─► run.MakePlan ─► run.Runner.Run
                            │ pre-flight: validate, link, privileges, idle ping
+                           │ short requests (--short)
                            │ batches (probe.Env, one target at a time) + ping under load
                            │ upload / long / ndt7
                            │ follow-ups: re-tests, traceroute, capture gaps
@@ -21,7 +22,7 @@ check ─► run.MakePlan ─► run.Runner.Run
 | --- | --- | --- |
 | `cmd/stallhound` | CLI: `check`, `targets`, `version`; flags, signals, choosing the live or plain view | `config`, `evidence`, `probe`, `run`, `ui` |
 | `internal/config` | YAML loading and the config path, built-in targets (`builtin.yaml`), defaults, validation, rate-limit rules | — |
-| `internal/record` | The in-memory record types: `Conn`, `Retest`, `Capture`, `Obs` | — |
+| `internal/record` | The in-memory record types: `Conn`, `Retest`, `Short`, `Capture`, `Obs` | — |
 | `internal/tcpinfo` | `Sample`, the per-connection `Sampler`, the Linux `TCP_INFO` and macOS `TCP_CONNECTION_INFO` readers, `Derive` | — |
 | `internal/classify` | Connection class rules and batch statistics | `config`, `record` |
 | `internal/probe` | The instrumented dialer and every probe; ping, traceroute, link detection, DNS and ASN lookups, the follow-up re-tests, the per-run refusal list and byte counter | `tcpinfo`, `classify`, `record`, `config` |
@@ -52,7 +53,11 @@ named, plus one control and the ping targets when you named some.
    probed, with a note. A `tcp_connect` check is skipped, with a note, in a
    family its host has no address in. Read the gateway and optics plugins.
    Ping each group's ping target for 3 seconds to get an idle baseline, at
-   56 bytes and at 1472 bytes with Don't Fragment.
+   56 bytes and at 1472 bytes with Don't Fragment. With the `alt_path` plugin,
+   work out how each target is reached over the second line
+   (`probe.Env.FindBackup`), and check that a reserved address serves it.
+   `--short` runs its requests here (`probe.Env.RunShort`), before the
+   downloads, because a full queue would delay them too.
 2. **Batches.** One target at a time, so batches do not compete for the
    link: the downloads, then the uploads. Each batch has a ping to its group running alongside, which gives
    the loaded latency. `tcp_connect` checks run alongside the first
@@ -151,7 +156,8 @@ without them goes on without a capture.
 not read the clock. `summary.go` reduces each batch to counts (bad
 connections, out-of-order, stalls, edges, and so on); `rules.go` holds
 `diagnose`, one function that tries the rules in a fixed order for each
-group with a bad batch. See [Diagnosis](diagnosis.md) for the rules.
+group with a bad batch. `short.go` judges the short-request check by itself,
+after those rules. See [Diagnosis](diagnosis.md) for the rules.
 
 ## Platform split
 

@@ -74,9 +74,17 @@ rules and thresholds.
 - **Respect the rate limits** in `config.RateLimitViolation` (ICMP 5/s,
   batches of at most 16) and `run.Options.Validate` (repeats of one target at
   least 15 s apart). Each `tcp_connect` target connects once per family per
-  run. Faster probes get rate-limited by CDNs and read as loss that is not
-  there. Tests must not probe public hosts; use `httptest` servers on
-  loopback.
+  run. `http_short` is the exception: at most 5 requests a second and 400 per
+  line, only with `--short`. Faster probes get rate-limited by CDNs and read
+  as loss that is not there. Tests must not probe public hosts; use `httptest`
+  servers on loopback.
+- **A backup result counts only when `Retest.Line` or `Short.Line` is
+  `LineProven`.** Never treat `LineUnproven` or an empty value as another
+  line. The public addresses compared for it are never printed, logged or put
+  in a record.
+- **Normal tests stay off reserved addresses** (`plugins.alt_path.addresses`):
+  resolve names through `Env.DNS`, which removes them. A refusal by one
+  (`Batch.Backup`) never marks the target as refused.
 - **Rule order in `internal/assess/rules.go` matters.** Specific rules come
   first; pattern 1 is last before the fallback. After any change,
   `TestMotivatingAssess` must still give pattern 1, "ISP network or
@@ -141,10 +149,11 @@ them. The Makefile injects the version at build time with
 
 ## Not verified against real hardware
 
-The `wan_capture`, `gateway`, `optics` and `alt_path` plugins, the `ndt7`
-probe and IPv6 paths have not been exercised against a real firewall or
-gateway. The macOS BPF capture (untested on Wi-Fi interfaces), the macOS Don't
-Fragment ping (untested against a real path-MTU black hole), the macOS
-out-of-order threshold and the Linux raw-ICMP path with `CAP_NET_RAW` have not
-been checked on real hardware either. Treat their behaviour as unconfirmed, and
-say so rather than assume when changing them.
+The `wan_capture`, `gateway`, `optics` and `alt_path` plugins, the `ndt7` probe
+and IPv6 paths have not been exercised against a real firewall or gateway, and
+`--short` over two real internet lines is unverified too. The macOS BPF capture
+(untested on Wi-Fi interfaces), the macOS Don't Fragment ping (untested against
+a real path-MTU black hole), the macOS out-of-order threshold and the Linux
+raw-ICMP path with `CAP_NET_RAW` have not been checked on real hardware either.
+Treat their behaviour as unconfirmed, and say so rather than assume when
+changing them.

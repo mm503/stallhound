@@ -16,6 +16,14 @@ stallhound says so on the final screen when it is the link in use. At a
 terminal it also asks before it starts (see
 [Questions before the run](#questions-before-the-run)).
 
+If downloads are fine but pages and small requests sometimes hang for a moment,
+add `--short`. It makes 200 small requests to Cloudflare, five a second, and
+counts the slow ones. That adds about 40 seconds. With a
+[second internet line](configuration.md#a-second-internet-line) set up, it tests
+both lines in turn, in about 80 seconds, and says whether the delays follow the
+line. To run only that check, use
+`stallhound --short --no-controls cloudflare-short`.
+
 A default run moves about 2 GB. Use `--size 5MiB` or `-n 4` on a slow or
 metered connection.
 
@@ -105,6 +113,9 @@ rest of the run, because a refusal says nothing about your connection.
 
 Below the table:
 
+- **Short requests**, with `--short`: for each internet line, how many requests
+  were sent, the median and slowest time to the first byte, and how many were
+  slow: at least 150 ms over that line's median, or without an answer.
 - **Bad connections**: what was measured on each, the slowest three of a
   target first. `-v` lists every connection.
 - **Re-tests of** a target: the follow-up tests that ran (see below), and a
@@ -118,9 +129,10 @@ Below the table:
   built-in servers that are not on a content network are listed as
   "independent test servers".
 - **Because**: the measurements behind the verdict.
-- **Hint**: a suggestion that is not a verdict. The one that exists today
-  is shown when out-of-order packets appeared on every target: "If your
+- **Hint**: a suggestion that is not a verdict. One is shown when
+  out-of-order packets appeared on every target: "If your
   firewall shapes traffic, disable the shaper and run stallhound again."
+  Another says when only your backup line delayed short requests.
 - **Next**: commands that would settle it. When that target refused requests
   during the run, it says to wait first. With more than one verdict they
   name a target of the one the run is surest of. A URL you gave is repeated
@@ -151,7 +163,7 @@ against the same target:
 | Same source port | Four connections, one after another, from the bad connection's local port to the same server. If they are bad again, the fault follows the connection's address and port, which is what a per-connection path fault does |
 | Its other servers | Whether the other addresses of the same content network are clean |
 | Over IPv4, or over IPv6 | Whether only IPv4 or only IPv6 is affected |
-| Backup WAN | With the `alt_path` plugin: whether the same transfer is clean through your backup connection, which clears this computer, your LAN and the target |
+| Backup WAN | With the `alt_path` plugin: whether the same transfer is clean through your backup line, which clears this computer and your LAN. It counts only when it was shown to use that line |
 | Same upload again | For a bad upload, instead of the tests above: the upload twice more, one after another |
 
 Then it pings the affected server itself for 8 seconds, with nothing else

@@ -42,6 +42,14 @@ targets:
   #   group: cloudfront
   #   kind: http_parallel
   #   url: https://example.com/a-stable-public-object-of-20MiB-or-more
+  #
+  # Many small requests, to find a few that are delayed. It needs --short.
+  # requests is per internet line, from 100 to 400. Use a small page:
+  # - name: short-example
+  #   group: example
+  #   kind: http_short
+  #   url: https://example.com/a-small-page
+  #   requests: 200
 
 # Optional plugins. Each one needs something outside this computer, and none
 # has been checked against real hardware yet.
