@@ -68,8 +68,8 @@ func TestShortCountsSlowRequests(t *testing.T) {
 	if s.Sent != 40 || s.Slow != 4 || s.Failed != 1 || s.Backup || s.Host != "127.0.0.1" {
 		t.Errorf("result = %+v; want 40 sent, 4 slow of which 1 failed", s)
 	}
-	if s.MedianMs <= 0 || s.MedianMs > 150 || s.SlowestMs < 400 {
-		t.Errorf("median %.1f ms, slowest %.1f ms", s.MedianMs, s.SlowestMs)
+	if s.MedianMs == nil || s.SlowestMs == nil || *s.MedianMs <= 0 || *s.MedianMs > 150 || *s.SlowestMs < 400 {
+		t.Errorf("median %v ms, slowest %v ms", s.MedianMs, s.SlowestMs)
 	}
 	if calls.Load() != 40 || last.Load() != 1 {
 		t.Errorf("progress told %d times, %d of them as the last", calls.Load(), last.Load())
@@ -84,7 +84,7 @@ func TestShortSteadyDelayIsNotSlow(t *testing.T) {
 	srv := page(t, func(int32, http.ResponseWriter) bool { time.Sleep(250 * time.Millisecond); return false })
 	e, tg := shortEnv(t, srv.URL, 20)
 	res, err := e.RunShort(context.Background(), tg, "ipv4", nil)
-	if err != nil || res.Lines[0].Slow != 0 || res.Lines[0].MedianMs < 250 {
+	if err != nil || res.Lines[0].Slow != 0 || res.Lines[0].MedianMs == nil || *res.Lines[0].MedianMs < 250 {
 		t.Errorf("result = %+v, %v; want none slow", res, err)
 	}
 }
@@ -127,5 +127,25 @@ func TestShortNeedsAPortPerRequest(t *testing.T) {
 	res, err := e.RunShort(context.Background(), tg, "ipv4", nil)
 	if res != nil || err == nil || !strings.Contains(err.Error(), "capture.port_range has 199") {
 		t.Errorf("result = %+v, %v; want the port range named", res, err)
+	}
+}
+
+// When no request got its answer there is no median: the times are nil, not 0.
+func TestShortNoAnswerHasNoTimes(t *testing.T) {
+	srv := page(t, func(n int32, w http.ResponseWriter) bool {
+		if n == 1 { // the preparing request
+			return false
+		}
+		c, _, _ := w.(http.Hijacker).Hijack()
+		c.Close()
+		return true
+	})
+	e, tg := shortEnv(t, srv.URL, 10)
+	res, err := e.RunShort(context.Background(), tg, "ipv4", nil)
+	if err != nil || len(res.Lines) != 1 {
+		t.Fatalf("result = %+v, %v", res, err)
+	}
+	if s := res.Lines[0]; s.Sent != 10 || s.Failed != 10 || s.MedianMs != nil || s.SlowestMs != nil {
+		t.Errorf("result = %+v; want 10 failed and no times", s)
 	}
 }

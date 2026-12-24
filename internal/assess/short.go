@@ -66,8 +66,7 @@ func shortRequests(shorts []record.Short) (vs []Verdict, hints []string) {
 			}
 			continue
 		}
-		ev := []string{fmt.Sprintf("%d of %d short requests to %s took at least %d ms longer than the median of %.0f ms, or failed; the slowest answer took %.0f ms",
-			m.Slow, m.Sent, m.Target, record.ShortSlowMs, m.MedianMs, m.SlowestMs)}
+		ev := []string{shortEvidence(m)}
 		seg, conf := SegUnknown, Low
 		switch {
 		case b == nil && unproven:
@@ -93,4 +92,14 @@ func shortRequests(shorts []record.Short) (vs []Verdict, hints []string) {
 		vs = append(vs, v)
 	}
 	return vs, hints
+}
+
+// shortEvidence is the first line of the evidence for a line affected by
+// short requests. With no answer there is no median to name.
+func shortEvidence(m *record.Short) string {
+	if m.MedianMs == nil || m.SlowestMs == nil {
+		return fmt.Sprintf("none of the %d short requests to %s was answered", m.Sent, m.Target)
+	}
+	return fmt.Sprintf("%d of %d short requests to %s took at least %d ms longer than the median of %.0f ms, or failed; the slowest answer took %.0f ms",
+		m.Slow, m.Sent, m.Target, record.ShortSlowMs, *m.MedianMs, *m.SlowestMs)
 }

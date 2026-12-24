@@ -110,3 +110,33 @@ func TestInterruptedShortRequestsAreDropped(t *testing.T) {
 		t.Errorf("short = %+v; want nothing from a check cut short", rep.Short)
 	}
 }
+
+// The check's preparing request (the second one: validation's comes first) is
+// refused: the target is refused like any other and has no result. Loopback
+// has no IPv6 here, so validation drops a second family and the run does not
+// reach the family loop's refusal check; no request beyond the preparing one
+// is made.
+func TestShortRefusedPreparingRequestRefusesTheTarget(t *testing.T) {
+	var asked atomic.Int32
+	r, p := shortRunner(t, 100, func(n int32, w http.ResponseWriter) bool {
+		asked.Add(1)
+		if n == 2 {
+			w.WriteHeader(http.StatusTooManyRequests)
+		}
+		return n == 2
+	})
+	p.Shorts[0].Families = []string{"ipv4", "ipv6"}
+	rep := r.Run(context.Background(), p)
+	if len(rep.Short) != 0 || rep.Assessed != 0 {
+		t.Errorf("short = %+v, assessed %d; want no result", rep.Short, rep.Assessed)
+	}
+	if _, is := r.Env.Budget.Refused("short"); !is {
+		t.Error("the target is not marked as refused")
+	}
+	if notes := strings.Join(rep.Notes, "\n"); !strings.Contains(notes, "short refused a short request with HTTP 429") {
+		t.Errorf("notes = %q", notes)
+	}
+	if n := asked.Load(); n != 2 {
+		t.Errorf("%d requests were made; want validation's and the refused preparing one", n)
+	}
+}

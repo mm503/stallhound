@@ -41,8 +41,8 @@ func shortCells(s record.Short) []string {
 		slow += " (" + strings.Join(notes, "; ") + ")"
 	}
 	times := []string{"no answers", ""}
-	if s.Failed < s.Sent {
-		times = []string{"median " + wholeMs(s.MedianMs), "slowest " + wholeMs(s.SlowestMs)}
+	if s.MedianMs != nil && s.SlowestMs != nil {
+		times = []string{"median " + wholeMs(*s.MedianMs), "slowest " + wholeMs(*s.SlowestMs)}
 	}
 	return []string{lineName(s.Backup), fmt.Sprintf("%d sent", s.Sent), times[0], times[1], slow}
 }

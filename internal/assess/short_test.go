@@ -10,7 +10,7 @@ import (
 
 func short(backup bool, line string, slow int) record.Short {
 	return record.Short{Target: "cloudflare-short", Group: "cloudflare", Family: "ipv4", Backup: backup, Line: line,
-		Sent: 200, Slow: slow, MedianMs: 58, SlowestMs: 1480}
+		Sent: 200, Slow: slow, MedianMs: new(58.0), SlowestMs: new(1480.0)}
 }
 
 // Every row of the design's verdict table.
@@ -56,5 +56,16 @@ func TestShortRequestsNeedAShareToo(t *testing.T) {
 	s.Sent = 400
 	if res := assess.Assess(assess.Run{Short: []record.Short{s}}, th); res.Fault() {
 		t.Errorf("verdicts = %+v, want none", res.Verdicts)
+	}
+}
+
+// Every request dropped: there is no median, so the evidence says none was
+// answered and names no time.
+func TestShortAllDroppedHasNoMedian(t *testing.T) {
+	s := record.Short{Target: "cloudflare-short", Group: "cloudflare", Family: "ipv4", Sent: 200, Slow: 200, Failed: 200}
+	res := assess.Assess(assess.Run{Short: []record.Short{s}}, th)
+	v := expect(t, res, 14, assess.SegUnknown, assess.Low)
+	if ev := strings.Join(v.Evidence, "\n"); !strings.Contains(ev, "none of the 200 short requests to cloudflare-short was answered") || strings.Contains(ev, "0 ms") {
+		t.Errorf("evidence %q", ev)
 	}
 }
