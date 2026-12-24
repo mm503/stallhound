@@ -1,18 +1,22 @@
 package probe
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/mm503/stallhound/internal/config"
+	"github.com/mm503/stallhound/internal/record"
 )
 
 // shortEnv has one http_short target at link. Its pace is far above what
@@ -55,7 +59,7 @@ func TestShortCountsSlowRequests(t *testing.T) {
 	watched := false
 	e.Watch = func(FlowStart) { watched = true }
 	var calls, last atomic.Int32
-	res, err := e.RunShort(context.Background(), tg, "ipv4", func(backup bool, done, total int) {
+	res, err := e.RunShort(context.Background(), tg, "ipv4", nil, func(backup bool, done, total int) {
 		calls.Add(1)
 		if done == total && !backup {
 			last.Add(1)
@@ -83,7 +87,7 @@ func TestShortCountsSlowRequests(t *testing.T) {
 func TestShortSteadyDelayIsNotSlow(t *testing.T) {
 	srv := page(t, func(int32, http.ResponseWriter) bool { time.Sleep(250 * time.Millisecond); return false })
 	e, tg := shortEnv(t, srv.URL, 20)
-	res, err := e.RunShort(context.Background(), tg, "ipv4", nil)
+	res, err := e.RunShort(context.Background(), tg, "ipv4", nil, nil)
 	if err != nil || res.Lines[0].Slow != 0 || res.Lines[0].MedianMs == nil || *res.Lines[0].MedianMs < 250 {
 		t.Errorf("result = %+v, %v; want none slow", res, err)
 	}
@@ -99,7 +103,7 @@ func TestShortStopsAtARefusal(t *testing.T) {
 		return n > 5
 	})
 	e, tg := shortEnv(t, srv.URL, 200)
-	res, err := e.RunShort(context.Background(), tg, "ipv4", nil)
+	res, err := e.RunShort(context.Background(), tg, "ipv4", nil, nil)
 	if err != nil || res.Refused != http.StatusTooManyRequests || len(res.Lines) != 0 {
 		t.Fatalf("result = %+v, %v; want a refusal and no result", res, err)
 	}
@@ -111,7 +115,7 @@ func TestShortStopsAtARefusal(t *testing.T) {
 func TestShortCutShortHasNoResult(t *testing.T) {
 	e, tg := shortEnv(t, page(t, nil).URL, 200)
 	ctx, cancel := context.WithCancel(context.Background())
-	res, err := e.RunShort(ctx, tg, "ipv4", func(_ bool, done, _ int) {
+	res, err := e.RunShort(ctx, tg, "ipv4", nil, func(_ bool, done, _ int) {
 		if done == 5 {
 			cancel()
 		}
@@ -124,7 +128,7 @@ func TestShortCutShortHasNoResult(t *testing.T) {
 func TestShortNeedsAPortPerRequest(t *testing.T) {
 	e, tg := shortEnv(t, page(t, nil).URL, 200)
 	e.Cfg.Capture.PortHi = e.Cfg.Capture.PortLo + 198 // 199 ports
-	res, err := e.RunShort(context.Background(), tg, "ipv4", nil)
+	res, err := e.RunShort(context.Background(), tg, "ipv4", nil, nil)
 	if res != nil || err == nil || !strings.Contains(err.Error(), "capture.port_range has 199") {
 		t.Errorf("result = %+v, %v; want the port range named", res, err)
 	}
@@ -141,11 +145,132 @@ func TestShortNoAnswerHasNoTimes(t *testing.T) {
 		return true
 	})
 	e, tg := shortEnv(t, srv.URL, 10)
-	res, err := e.RunShort(context.Background(), tg, "ipv4", nil)
+	res, err := e.RunShort(context.Background(), tg, "ipv4", nil, nil)
 	if err != nil || len(res.Lines) != 1 {
 		t.Fatalf("result = %+v, %v", res, err)
 	}
 	if s := res.Lines[0]; s.Sent != 10 || s.Failed != 10 || s.MedianMs != nil || s.SlowestMs != nil {
 		t.Errorf("result = %+v; want 10 failed and no times", s)
+	}
+}
+
+func TestCompareLines(t *testing.T) {
+	line := func(own, silent bool, addrs ...string) *shortLine {
+		l := &shortLine{own: own, silent: silent, seen: map[netip.Addr]bool{}}
+		for _, a := range addrs {
+			l.seen[netip.MustParseAddr(a)] = true
+		}
+		return l
+	}
+	const a, a2, b = "203.0.113.7", "203.0.113.8", "198.51.100.9"
+	for name, c := range map[string]struct {
+		main, backup *shortLine
+		want         string
+	}{
+		"two lines":                      {line(false, false, a), line(false, false, b), record.LineProven},
+		"a provider with two addresses":  {line(false, false, a, a2), line(false, false, b), record.LineProven},
+		"one line":                       {line(false, false, a), line(false, false, a), record.LineSame},
+		"changed during the check":       {line(false, false, a), line(false, false, b, a), record.LineSame},
+		"the page reports no address":    {line(false, true), line(false, true), record.LineUnproven},
+		"no answers over the backup":     {line(false, false, a), line(false, false), record.LineUnproven},
+		"nothing translates the address": {line(true, false, a), line(true, false, a), record.LineUnproven},
+	} {
+		if got := compareLines(c.main, c.backup); got != c.want {
+			t.Errorf("%s: %s, want %s", name, got, c.want)
+		}
+	}
+}
+
+// twoLines serves the check over both lines from one loopback server, which
+// tells them apart by turns: the lines take turns, 40 ms apart. The first
+// requests are the preparing one and the line proof's two; then nth handles
+// each, told whether it is the backup line's.
+func twoLines(t *testing.T, requests int, proof [2]string, nth func(i int, backup bool, w http.ResponseWriter)) (*Env, *config.Target, *Backup) {
+	t.Helper()
+	var n atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		switch i := int(n.Add(1)) - 1; i {
+		case 0:
+			io.WriteString(w, "ip="+proof[0]+"\n")
+		case 1, 2:
+			io.WriteString(w, "ip="+proof[i-1]+"\n")
+		default:
+			nth((i-3)/2, (i-3)%2 == 1, w)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	e, tg := shortEnv(t, srv.URL, requests)
+	tg.Rate = 25
+	return e, tg, &Backup{Server: netip.MustParseAddr("127.0.0.1"), TraceURL: srv.URL}
+}
+
+func TestShortOverBothLines(t *testing.T) {
+	const a, b = "203.0.113.7", "198.51.100.9"
+	e, tg, backup := twoLines(t, 20, [2]string{a, b}, func(i int, second bool, w http.ResponseWriter) {
+		if second {
+			io.WriteString(w, "ip="+b+"\n")
+			return
+		}
+		if i%5 == 0 {
+			time.Sleep(300 * time.Millisecond)
+		}
+		io.WriteString(w, "ip="+a+"\n")
+	})
+	var log bytes.Buffer
+	e.Log = slog.New(slog.NewTextHandler(&log, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	res, err := e.RunShort(context.Background(), tg, "ipv4", backup, nil)
+	if err != nil || len(res.Lines) != 2 || res.BackupDropped != "" {
+		t.Fatalf("result = %+v, %v; want two lines", res, err)
+	}
+	m, s := res.Lines[0], res.Lines[1]
+	if m.Backup || m.Sent != 20 || m.Slow != 4 {
+		t.Errorf("main line = %+v, want 4 of 20 slow", m)
+	}
+	if !s.Backup || s.Sent != 20 || s.Slow != 0 || s.Line != record.LineProven {
+		t.Errorf("backup line = %+v, want none slow, and proven", s)
+	}
+	// People share the output: it must not hold their public addresses.
+	if all := fmt.Sprintf("%+v %s", res, log.String()); strings.Contains(all, a) || strings.Contains(all, b) {
+		t.Errorf("a public address is in the result or the log: %s", all)
+	}
+}
+
+func TestShortBackupIsDropped(t *testing.T) {
+	const a, b = "203.0.113.7", "198.51.100.9"
+	for name, c := range map[string]struct {
+		proof  [2]string
+		backup func(i int, w http.ResponseWriter)
+		why    string
+	}{
+		"same line from the start": {[2]string{a, a}, nil, "both tests would use the same line"},
+		"router changes lines": {[2]string{a, b}, func(i int, w http.ResponseWriter) {
+			io.WriteString(w, "ip="+map[bool]string{true: b, false: a}[i < 5]+"\n")
+		}, "the router changed lines during the check"},
+		"refused": {[2]string{a, b}, func(i int, w http.ResponseWriter) {
+			w.WriteHeader(http.StatusForbidden)
+		}, "the server refused a request with HTTP 403"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			e, tg, backup := twoLines(t, 10, c.proof, func(i int, second bool, w http.ResponseWriter) {
+				// After a refusal only the main line asks, so turns no longer
+				// tell the lines apart.
+				if second && c.backup != nil && (i == 0 || name != "refused") {
+					c.backup(i, w)
+					return
+				}
+				io.WriteString(w, "ip="+a+"\n")
+			})
+			res, err := e.RunShort(context.Background(), tg, "ipv4", backup, nil)
+			if err != nil || len(res.Lines) != 1 || res.Refused != 0 || !strings.Contains(res.BackupDropped, c.why) {
+				t.Fatalf("result = %+v, %v; want the main line only, and %q", res, err, c.why)
+			}
+			if m := res.Lines[0]; m.Backup || m.Sent != 10 || m.Failed != 0 {
+				t.Errorf("main line = %+v, want all 10 requests", m)
+			}
+			if _, refused := e.Budget.Refused("s"); refused {
+				t.Error("the target is marked as refused")
+			}
+		})
 	}
 }

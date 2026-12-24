@@ -1,0 +1,23 @@
+
+Link      en0 Wi-Fi, IPv4 only; results include your Wi-Fi link
+Line      unknown: set context.wan_capacity_mbps, or packets a batch loses by filling your line count against the path
+Not run   traceroute: needs root: run with sudo
+
+DOWNLOAD         IPv4
+debian-fastly    5.94 Gbps  ok
+cloudflare-down  5.94 Gbps  ok
+leaseweb-dal     5.94 Gbps  ok
+
+Short requests   speed.cloudflare.com
+  main line     200 sent   median 58 ms   slowest 1,480 ms   6 slow
+  backup line   200 sent   no answers                        200 slow (200 of them unanswered; not shown to use the backup line)
+
+Verdict   Delayed short requests (pattern 14)
+Where     Unknown
+How sure  low
+Affected  cloudflare: cloudflare-short (6 of 200 slow)
+Because   - 6 of 200 short requests to cloudflare-short took at least 150 ms longer than the median of 58 ms, or failed; the slowest answer took 1480 ms
+          - nothing shows that the requests meant for the backup line used it, so the line cannot be told from the server
+
+Next      stallhound check --short
+Moved     1.9 GB in 41 s

@@ -1,0 +1,17 @@
+
+Link      en0 Wi-Fi, IPv4 only; results include your Wi-Fi link
+Line      unknown: set context.wan_capacity_mbps, or packets a batch loses by filling your line count against the path
+Not run   traceroute: needs root: run with sudo
+          short requests to cloudflare-short over the backup line: the router changed lines during the check: the server saw the same public address over both
+
+DOWNLOAD         IPv4
+debian-fastly    5.94 Gbps  ok
+cloudflare-down  5.94 Gbps  ok
+leaseweb-dal     5.94 Gbps  ok
+
+Short requests   speed.cloudflare.com
+  main line   200 sent   median 58 ms   slowest 260 ms   1 slow
+
+Verdict   No fault found
+          Intermittent faults can hide from one run: stallhound check --repeat 10
+Moved     1.9 GB in 41 s

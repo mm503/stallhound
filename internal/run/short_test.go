@@ -140,3 +140,18 @@ func TestShortRefusedPreparingRequestRefusesTheTarget(t *testing.T) {
 		t.Errorf("%d requests were made; want validation's and the refused preparing one", n)
 	}
 }
+
+// Without a second line that differs, the reason is on the final screen and
+// the main line's result stands alone.
+func TestShortBackupOnTheSameLineIsExplained(t *testing.T) {
+	r, p := shortRunner(t, 20, func(int32, http.ResponseWriter) bool { return false }) // always the same address
+	r.Env.Cfg.Plugins.AltPath = &config.AltPath{SourceIP: "127.0.0.1"}
+	r.Env.TraceURL = p.Shorts[0].URL
+	rep := r.Run(context.Background(), p)
+	if len(rep.Short) != 1 || rep.Short[0].Backup {
+		t.Errorf("short = %+v, want the main line only", rep.Short)
+	}
+	if got := fmt.Sprint(rep.Skipped); !strings.Contains(got, "{short requests to short over the backup line both tests would use the same line") {
+		t.Errorf("skipped = %s", got)
+	}
+}

@@ -16,7 +16,10 @@ import (
 
 // ShortResult is one short-request check.
 type ShortResult struct {
-	Lines []record.Short // the main line's result, when it has one
+	Lines []record.Short // the main line's result, then the backup line's
+	// BackupDropped is why the backup line has no result, when it was to be
+	// tested.
+	BackupDropped string
 	// Refused is the HTTP status (429 or 403) with which the server turned
 	// the main line's requests away, or 0. That line then has no result.
 	Refused int
@@ -33,6 +36,12 @@ type shortLine struct {
 	failed  int
 	ttfb    []float64 // of the requests that were answered in full
 	refused int
+	// What the answers said about the line: the public addresses they
+	// reported, whether one was this computer's own (nothing translates it,
+	// so it does not tell lines apart), and whether one reported none.
+	seen   map[netip.Addr]bool
+	own    bool
+	silent bool
 }
 
 // add records one finished request and returns how many there are now.
@@ -47,6 +56,18 @@ func (l *shortLine) add(r *FlowResult) int {
 		l.failed++
 	default:
 		l.ttfb = append(l.ttfb, *r.Rec.TTFBMs)
+		a, ok := traceAddr(r.Body)
+		if !ok {
+			l.silent = true
+			break
+		}
+		if l.seen == nil {
+			l.seen = map[netip.Addr]bool{}
+		}
+		l.seen[a] = true
+		if local, err := netip.ParseAddrPort(r.Rec.Local); err == nil && local.Addr().Unmap() == a {
+			l.own = true
+		}
 	}
 	return l.done
 }
@@ -75,12 +96,31 @@ func (l *shortLine) result(t *config.Target, host, family string) record.Short {
 	return s
 }
 
+// compareLines says from the answers whether the two lines were different
+// ones: record.LineProven, LineSame or LineUnproven. The addresses stay in
+// memory: they are never printed or logged.
+func compareLines(main, backup *shortLine) string {
+	if main.own || backup.own {
+		return record.LineUnproven
+	}
+	for a := range backup.seen {
+		if main.seen[a] {
+			return record.LineSame
+		}
+	}
+	if main.silent || backup.silent || len(main.seen) == 0 || len(backup.seen) == 0 {
+		return record.LineUnproven
+	}
+	return record.LineProven
+}
+
 // RunShort makes t.Requests small requests at t.Rate a second, each on a
 // connection of its own, and counts the slow ones. A slow request does not
-// hold up the next. progress, when not nil, is told after each request; it
+// hold up the next. With b, it makes as many over the second line, taking
+// turns, so both lines see the same conditions. progress, when not nil, is told after each request; it
 // is called from several goroutines. The error says why the check could not
 // run; a check cut short by ctx returns ctx's error and no result.
-func (e *Env) RunShort(ctx context.Context, t *config.Target, family string, progress func(backup bool, done, total int)) (*ShortResult, error) {
+func (e *Env) RunShort(ctx context.Context, t *config.Target, family string, b *Backup, progress func(backup bool, done, total int)) (*ShortResult, error) {
 	p, err := e.prepare(ctx, t, family)
 	if err != nil {
 		// A refused preparing request refuses the target, as a refused
@@ -95,7 +135,19 @@ func (e *Env) RunShort(ctx context.Context, t *config.Target, family string, pro
 	if err != nil {
 		return nil, err
 	}
+	out := &ShortResult{}
 	lines := []*shortLine{{ips: p.ips}}
+	if b != nil && b.Family() == family {
+		if e.lineProof(ctx, b) == record.LineSame {
+			out.BackupDropped = sameLine
+		} else {
+			l := &shortLine{backup: true, ips: p.ips, dial: DialOpts{SourceIP: b.SourceIP}}
+			if b.Server.IsValid() {
+				l.ips = []netip.Addr{b.Server}
+			}
+			lines = append(lines, l)
+		}
+	}
 	// Each request takes a new local port. Reusing one that is still closing
 	// would make connections fail that the path would have carried.
 	total := t.Requests * len(lines)
@@ -117,6 +169,9 @@ func (e *Env) RunShort(ctx context.Context, t *config.Target, family string, pro
 			break
 		}
 		l := lines[i%len(lines)]
+		if l.refusal() != 0 {
+			continue // the backup line's: the main line keeps its pace
+		}
 		wg.Go(func() {
 			r := e.RunFlow(ctx, FlowSpec{Probe: config.KindHTTPShort, Batch: batch, Target: t, Index: i, Family: family, URL: p.url,
 				Header: p.hdr, IP: l.ips[i/len(lines)%len(l.ips)], Dial: l.dial, Timeout: t.Timeout.D(), Small: true, TSOverlay: start})
@@ -130,8 +185,24 @@ func (e *Env) RunShort(ctx context.Context, t *config.Target, family string, pro
 	if ctx.Err() != nil {
 		return nil, ctx.Err()
 	}
-	if code := lines[0].refusal(); code != 0 {
+	main := lines[0]
+	if code := main.refusal(); code != 0 {
 		return &ShortResult{Refused: code}, nil
 	}
-	return &ShortResult{Lines: []record.Short{lines[0].result(t, u.Hostname(), family)}}, nil
+	out.Lines = []record.Short{main.result(t, u.Hostname(), family)}
+	if len(lines) == 1 {
+		return out, nil
+	}
+	backup := lines[1]
+	switch proof := compareLines(main, backup); {
+	case backup.refusal() != 0:
+		out.BackupDropped = fmt.Sprintf("the server refused a request with HTTP %d", backup.refusal())
+	case proof == record.LineSame:
+		out.BackupDropped = "the router changed lines during the check: the server saw the same public address over both"
+	default:
+		r := backup.result(t, u.Hostname(), family)
+		r.Line = proof
+		out.Lines = append(out.Lines, r)
+	}
+	return out, nil
 }

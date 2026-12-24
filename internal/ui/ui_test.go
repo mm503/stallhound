@@ -677,3 +677,26 @@ func TestFinalShortNoAnswers(t *testing.T) {
 		t.Errorf("final screen:\n%s", out)
 	}
 }
+
+func TestFinalShortTwoLines(t *testing.T) {
+	var buf bytes.Buffer
+	Final(&buf, shortReport(record.Short{Sent: 200, Slow: 6, MedianMs: new(58.0), SlowestMs: new(1480.0)},
+		record.Short{Backup: true, Line: record.LineProven, Sent: 200, MedianMs: new(71.0), SlowestMs: new(96.0)}), false, false)
+	golden(t, "final_short_two_lines", buf.String())
+}
+
+func TestFinalShortUnprovenBackup(t *testing.T) {
+	var buf bytes.Buffer
+	Final(&buf, shortReport(record.Short{Sent: 200, Slow: 6, MedianMs: new(58.0), SlowestMs: new(1480.0)},
+		record.Short{Backup: true, Line: record.LineUnproven, Sent: 200, Slow: 200, Failed: 200}), false, false)
+	golden(t, "final_short_unproven", buf.String())
+}
+
+func TestFinalShortDroppedBackup(t *testing.T) {
+	rep := shortReport(record.Short{Sent: 200, Slow: 1, MedianMs: new(58.0), SlowestMs: new(260.0)})
+	rep.Skipped = append(rep.Skipped, run.Skipped{What: "short requests to cloudflare-short over the backup line",
+		Why: "the router changed lines during the check: the server saw the same public address over both"})
+	var buf bytes.Buffer
+	Final(&buf, rep, false, false)
+	golden(t, "final_short_dropped", buf.String())
+}

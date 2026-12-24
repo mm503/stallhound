@@ -178,9 +178,11 @@ func (r *Runner) Run(ctx context.Context, p Plan) *Report {
 	gw0 := r.gateway(ctx, st)
 	opticsRx, opticsLow := r.optics(ctx, st)
 	r.idlePings(ctx, st, p.Pings)
+	second := p.Shorts
 	if r.Opts.FollowUps {
-		r.findBackups(ctx, st, p.Downloads)
+		second = slices.Concat(second, p.Downloads)
 	}
+	r.findBackups(ctx, st, second)
 
 	// Before the downloads: a full queue would delay these too.
 	r.shortRequests(ctx, st, p.Shorts)
@@ -469,7 +471,7 @@ func (r *Runner) shortRequests(ctx context.Context, st *runState, ts []*config.T
 			if ctx.Err() != nil || st.refused(t) {
 				break
 			}
-			res, err := r.Env.RunShort(ctx, t, fam, func(backup bool, done, total int) {
+			res, err := r.Env.RunShort(ctx, t, fam, st.backups[t.Name], func(backup bool, done, total int) {
 				st.emit(ShortProgress{Target: t.Name, Backup: backup, Done: done, Total: total})
 			})
 			done := ShortDone{Target: t.Name}
@@ -483,6 +485,9 @@ func (r *Runner) shortRequests(ctx context.Context, st *runState, ts []*config.T
 					st.note("%s refused a short request with HTTP %d; the check stopped there and has no result", t.Name, res.Refused)
 				}
 			default:
+				if res.BackupDropped != "" {
+					st.skip("short requests to "+t.Name+" over the backup line", res.BackupDropped)
+				}
 				done.Lines = res.Lines
 				st.rep.Short = append(st.rep.Short, res.Lines...)
 			}
