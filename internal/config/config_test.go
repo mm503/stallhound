@@ -80,6 +80,8 @@ func TestParseSize(t *testing.T) {
 func TestRateLimitRefusal(t *testing.T) {
 	for name, y := range map[string]string{
 		"fast-ping": `targets: [{name: fast-ping, kind: icmp, addr: 1.1.1.1, rate: 50}]`,
+		"many-req":  `targets: [{name: many-req, kind: http_short, url: "https://example.com/f", requests: 401}]`,
+		"fast-req":  `targets: [{name: fast-req, kind: http_short, url: "https://example.com/f", rate: 6}]`,
 		"wide":      `targets: [{name: wide, kind: http_parallel, url: "https://example.com/f", flows: 64}]`,
 	} {
 		if _, err := Parse([]byte(y)); err == nil || !strings.Contains(err.Error(), "exceeds") {
@@ -119,6 +121,10 @@ func TestRejectsOutOfRangeValues(t *testing.T) {
 		"negative long duration":   `targets: [{name: a, kind: http_long, url: "https://example.com/f", duration: -1m}]`,
 		"negative rate cap":        `targets: [{name: a, kind: http_long, url: "https://example.com/f", rate_mbps: -3}]`,
 		"negative upload timeout":  `targets: [{name: a, kind: upload, url: "https://example.com/f", timeout: -1}]`,
+		"too few requests":         `targets: [{name: a, kind: http_short, url: "https://example.com/f", requests: 99}]`,
+		"negative request rate":    `targets: [{name: a, kind: http_short, url: "https://example.com/f", rate: -1}]`,
+		"negative request timeout": `targets: [{name: a, kind: http_short, url: "https://example.com/f", timeout: -1s}]`,
+		"short without a URL":      `targets: [{name: a, kind: http_short}]`,
 		"negative connect timeout": "targets: [{name: a, kind: tcp_connect, addr: \"example.com:443\", timeout: -1s}]",
 		"negative sample interval": "sampling: {tcp_info_interval: -100ms}",
 		"negative snap length":     "capture: {snap_len: -1}",
@@ -136,10 +142,23 @@ func TestRejectsOutOfRangeValues(t *testing.T) {
 	for name, y := range map[string]string{
 		"one flow":      "targets: [" + dl + ", flows: 1}]",
 		"sixteen flows": "targets: [" + dl + ", flows: 16}]",
+		"fewest":        `targets: [{name: a, kind: http_short, url: "https://example.com/f", requests: 100, rate: 5}]`,
+		"most":          `targets: [{name: a, kind: http_short, url: "https://example.com/f", requests: 400}]`,
 		"short snap":    "capture: {snap_len: 96}",
 	} {
 		if _, err := Parse([]byte(y)); err != nil {
 			t.Errorf("%s: %v", name, err)
 		}
+	}
+}
+
+func TestShortDefaults(t *testing.T) {
+	c, err := Parse(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := c.Target("cloudflare-short")
+	if s == nil || s.Kind != KindHTTPShort || s.Requests != 200 || s.Rate != 5 || s.Timeout.D() != 5*time.Second || strings.Join(s.Families, ",") != "ipv4" {
+		t.Errorf("built-in short target = %+v", s)
 	}
 }

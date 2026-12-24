@@ -34,7 +34,7 @@ func TestPlanDefault(t *testing.T) {
 		t.Errorf("downloads = %s", got)
 	}
 	if names(p.Uploads) != "cloudflare-up" || names(p.Connects) != "github-ssh,ghcr-tls" ||
-		names(p.Pings) != "icmp-cloudflare,icmp-github" || len(p.Longs) != 0 || len(p.NDT7) != 0 {
+		names(p.Pings) != "icmp-cloudflare,icmp-github" || len(p.Longs) != 0 || len(p.Shorts) != 0 || len(p.NDT7) != 0 {
 		t.Errorf("plan = %+v", p)
 	}
 }
@@ -133,20 +133,20 @@ func TestPlanSizeRewritesBytesParameter(t *testing.T) {
 func TestPlanNamedTargetsKeepLongAndNDT7(t *testing.T) {
 	o := DefaultOptions()
 	o.Args = []string{"debian-fastly"}
-	o.Long, o.NDT7 = true, true
+	o.Long, o.Short, o.NDT7 = true, true, true
 	p, err := MakePlan(builtins(t), o)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if names(p.Longs) != "leaseweb-long" || names(p.NDT7) != "mlab" {
-		t.Errorf("longs = %q, ndt7 = %q; want leaseweb-long and mlab", names(p.Longs), names(p.NDT7))
+	if names(p.Longs) != "leaseweb-long" || names(p.Shorts) != "cloudflare-short" || names(p.NDT7) != "mlab" {
+		t.Errorf("longs = %q, shorts = %q, ndt7 = %q; want leaseweb-long, cloudflare-short and mlab", names(p.Longs), names(p.Shorts), names(p.NDT7))
 	}
 	if names(p.Uploads) != "" || names(p.Connects) != "" {
 		t.Errorf("a named run gained uploads %q or connects %q", names(p.Uploads), names(p.Connects))
 	}
-	o.Long, o.NDT7 = false, false
-	if p, _ = MakePlan(builtins(t), o); len(p.Longs)+len(p.NDT7) != 0 {
-		t.Errorf("without the flags: longs %q, ndt7 %q", names(p.Longs), names(p.NDT7))
+	o.Long, o.Short, o.NDT7 = false, false, false
+	if p, _ = MakePlan(builtins(t), o); len(p.Longs)+len(p.Shorts)+len(p.NDT7) != 0 {
+		t.Errorf("without the flags: longs %q, shorts %q, ndt7 %q", names(p.Longs), names(p.Shorts), names(p.NDT7))
 	}
 }
 
