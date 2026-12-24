@@ -189,6 +189,28 @@ func (s *state) latestRetest(group, kind, target string) *record.Retest {
 	return nil
 }
 
+// altPath is what a backup-line re-test says about a group's fault: how far
+// it moves the confidence, and the evidence line. A re-test that was not
+// shown to have used the other line moves nothing: both tests may have gone
+// the same way.
+func (s *state) altPath(group string, r *record.Retest) (by int, evidence string) {
+	switch {
+	case r.Line != record.LineProven:
+		return 0, fmt.Sprintf("backup line: %d of %d connections were bad, but nothing shows that they used the other line, so this does not count either way", r.Bad, r.Total)
+	case r.Bad > 0:
+		return -1, fmt.Sprintf("backup line: %d of %d connections were also bad", r.Bad, r.Total)
+	case r.Server == "":
+		return 1, fmt.Sprintf("backup line: all %d connections were clean, which clears this computer, the LAN and the target", r.Total)
+	}
+	// It went to another server address. Unless the target's other servers
+	// were bad over the main line too, the one bad server explains it as well.
+	by = 0
+	if o := s.latestRetest(group, record.RetestOtherEdges, r.Target); o != nil && o.Bad > 0 {
+		by = 1
+	}
+	return by, fmt.Sprintf("backup line: all %d connections were clean, to another server address, which clears this computer and the LAN but not the original server", r.Total)
+}
+
 func raise(conf string, by int) string {
 	levels := []string{Low, Medium, High}
 	i := 0
@@ -687,13 +709,9 @@ func (s *state) diagnose(group string) Verdict {
 			}
 		}
 		if r := s.latestRetest(group, record.RetestAltPath, ""); r != nil && r.Total >= 4 {
-			if r.Bad == 0 {
-				conf = raise(conf, 1)
-				ev = append(ev, fmt.Sprintf("alternate path: all %d connections through the backup WAN were clean, which clears the host, the LAN and the target", r.Total))
-			} else {
-				conf = raise(conf, -1)
-				ev = append(ev, fmt.Sprintf("alternate path: %d of %d connections through the backup WAN were also bad", r.Bad, r.Total))
-			}
+			by, line := s.altPath(group, r)
+			conf = raise(conf, by)
+			ev = append(ev, line)
 		}
 		// One target's affected edge against that same target's other edges.
 		pin := s.latestRetest(group, record.RetestEdgePin, "")

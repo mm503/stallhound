@@ -218,7 +218,21 @@ type Retest struct {
 	Bad       int      `json:"bad"`
 	MeanOOO   *float64 `json:"mean_ooo,omitempty"`
 	Note      string   `json:"note,omitempty"`
+	// Line says, for an alt_path re-test, whether it was shown to have left
+	// by the other line: LineProven or LineUnproven. Empty counts as unproven.
+	Line string `json:"line,omitempty"`
+	// Server is the server address the test connected to when that was a
+	// reserved one instead of Edge's own set; empty otherwise.
+	Server string `json:"server,omitempty"`
 }
+
+// What is known about the line a backup test used. A test shown to have
+// used the main line is LineSame: it is dropped and never becomes a Retest.
+const (
+	LineProven   = "proven"
+	LineUnproven = "unproven"
+	LineSame     = "same"
+)
 
 // Follow-up test kinds.
 const (
