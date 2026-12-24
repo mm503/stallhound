@@ -6,6 +6,7 @@ import (
 
 	"github.com/mm503/stallhound/internal/assess"
 	"github.com/mm503/stallhound/internal/record"
+	"github.com/mm503/stallhound/internal/sim"
 )
 
 // A backup-line re-test moves the confidence only when it was shown to have
@@ -42,6 +43,32 @@ func TestAltPathNeedsProofOfTheLine(t *testing.T) {
 			v := expect(t, assess.Assess(r, th), 1, assess.SegISPOrInterconnect, c.want)
 			if ev := strings.Join(v.Evidence, "\n"); !strings.Contains(ev, c.evidence) {
 				t.Errorf("want %q in\n%s", c.evidence, ev)
+			}
+		})
+	}
+}
+
+// One bad batch is not a repeat, and a backup-line re-test that was not
+// shown to use the other line is not one either: only a proven one counts.
+func TestUnprovenBackupLineIsNotARepeat(t *testing.T) {
+	const notRepeated = "not repeated on the same target"
+	for name, c := range map[string]struct {
+		line   string
+		want   string
+		repeat bool // the "not repeated" line should be present
+	}{
+		"unproven bad": {record.LineUnproven, assess.Medium, true},
+		"proven bad":   {record.LineProven, assess.Low, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := rounds(1,
+				round{"ghcr-blob", "fastly", "ipv4", "185.199.109.154", 0, sim.Flows(8, 1, sim.Stuck)},
+				control)
+			r.Retests = []record.Retest{{Kind: record.RetestAltPath, Target: "ghcr-blob", Group: "fastly", Total: 8, Bad: 8, Line: c.line}}
+			v := expect(t, assess.Assess(r, th), 1, assess.SegISPOrInterconnect, c.want)
+			ev := strings.Join(v.Evidence, "\n")
+			if got := strings.Contains(ev, notRepeated); got != c.repeat {
+				t.Errorf("%q in evidence = %v, want %v\n%s", notRepeated, got, c.repeat, ev)
 			}
 		})
 	}

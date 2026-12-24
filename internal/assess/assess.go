@@ -137,7 +137,8 @@ func Assess(r Run, th config.Classify) Result {
 // bad batches of one stream (target, direction and family), in a follow-up
 // re-test of a target that had a bad batch, or in a capture of one that
 // placed the loss. One bad batch on each of two targets is not a repeat,
-// and neither is a re-test of a target that had none.
+// and neither is a re-test of a target that had none. A backup-line re-test
+// counts only when it was shown to use the other line (LineProven).
 func (s *state) reproduced(group string) bool {
 	type stream struct{ target, direction, family string }
 	n := map[stream]int{}
@@ -151,7 +152,7 @@ func (s *state) reproduced(group string) bool {
 	}
 	tied := s.tied(group)
 	for _, r := range s.retests {
-		if r.Group == group && r.Bad > 0 && tied(r.Target, r.Source) {
+		if r.Group == group && r.Bad > 0 && tied(r.Target, r.Source) && !(r.Kind == record.RetestAltPath && r.Line != record.LineProven) {
 			return true
 		}
 	}
