@@ -5,8 +5,10 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"testing"
 
+	"github.com/mm503/stallhound/internal/config"
 	"github.com/mm503/stallhound/internal/record"
 )
 
@@ -55,5 +57,18 @@ func TestFollowUpsOnOneEdge(t *testing.T) {
 		if c.Retest != record.RetestEdgePin {
 			t.Errorf("edge-pin connection has Retest %q", c.Retest)
 		}
+	}
+}
+
+// A re-test counts the connections that were bad only for packets out of
+// order apart: over a slower line those can be the test's own doing.
+func TestRetestCountsLossyConnections(t *testing.T) {
+	b := &Batch{}
+	for _, class := range []string{record.ClassLossy, record.ClassLossy, record.ClassStalled, record.ClassSlow, record.ClassOK} {
+		b.Conns = append(b.Conns, &record.Conn{Class: class})
+	}
+	r := summarizeRetest(record.RetestAltPath, &config.Target{Name: "lo"}, netip.Addr{}, "ipv4", 0, "", b)
+	if r.Total != 5 || r.Bad != 3 || r.Lossy != 2 {
+		t.Errorf("%d of %d bad, %d of them lossy; want 3 of 5, 2 lossy", r.Bad, r.Total, r.Lossy)
 	}
 }

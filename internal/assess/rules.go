@@ -192,14 +192,23 @@ func (s *state) latestRetest(group, kind, target string) *record.Retest {
 	return nil
 }
 
+// onlyLossy reports a backup-line re-test whose bad connections were bad only
+// for packets out of order. The backup line's speed is not known, so the test
+// may have filled that line and lost the packets by itself.
+func onlyLossy(r *record.Retest) bool {
+	return r.Kind == record.RetestAltPath && r.Bad > 0 && r.Bad == r.Lossy
+}
+
 // altPath is what a backup-line re-test says about a group's fault: how far
 // it moves the confidence, and the evidence line. A re-test that was not
 // shown to have used the other line moves nothing: both tests may have gone
-// the same way.
+// the same way. Neither does one whose bad connections only lost packets.
 func (s *state) altPath(group string, r *record.Retest) (by int, evidence string) {
 	switch {
 	case r.Line != record.LineProven:
 		return 0, fmt.Sprintf("backup line: %d of %d connections were bad, but nothing shows that they used the other line, so this does not count either way", r.Bad, r.Total)
+	case onlyLossy(r):
+		return 0, fmt.Sprintf("backup line: %d of %d connections lost packets, which filling a slower line also causes, so this does not count either way", r.Bad, r.Total)
 	case r.Bad > 0:
 		return -1, fmt.Sprintf("backup line: %d of %d connections were also bad", r.Bad, r.Total)
 	case r.Server == "":

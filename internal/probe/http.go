@@ -365,7 +365,9 @@ func (e *Env) finish(ctx context.Context, b *Batch, results []*FlowResult, concu
 		capacity = e.DownLine.For(b.Target.Name)
 	}
 	var self *float64
-	if capacity > 0 {
+	// Both describe the main line. The backup line's speed is not known, so
+	// whether a batch filled it is not either.
+	if capacity > 0 && !b.Backup {
 		self = new(load / capacity)
 	}
 	for _, r := range results {

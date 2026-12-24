@@ -261,6 +261,14 @@ func TestSelfLoad(t *testing.T) {
 		}
 	}
 
+	// The capacity is the main line's: it says nothing about the backup line.
+	b = e.RunParallel(context.Background(), tgt, "ipv4", BatchOpts{Backup: true})
+	for _, c := range b.Conns {
+		if c.SelfLoad != nil {
+			t.Fatalf("over the backup line: self-load = %v, want none", *c.SelfLoad)
+		}
+	}
+
 	// No capacity configured: the fastest other target stands in for it.
 	e.WANCapacityMbps = 0
 	e.DownLine = LineEstimate{"local": 1, "other": 2000}

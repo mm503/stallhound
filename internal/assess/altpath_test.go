@@ -25,6 +25,8 @@ func TestAltPathNeedsProofOfTheLine(t *testing.T) {
 		"no word on the line":               {record.Retest{}, false, assess.Medium, "does not count either way"},
 		"proven clean":                      {record.Retest{Line: record.LineProven}, false, assess.High, "clears this computer, the LAN and the target"},
 		"proven bad":                        {record.Retest{Line: record.LineProven, Bad: 3}, false, assess.Low, "3 of 8 connections were also bad"},
+		"proven, all of the bad lossy":      {record.Retest{Line: record.LineProven, Bad: 3, Lossy: 3}, false, assess.Medium, "backup line: 3 of 8 connections lost packets, which filling a slower line also causes, so this does not count either way"},
+		"proven, one stalled among lossy":   {record.Retest{Line: record.LineProven, Bad: 3, Lossy: 2}, false, assess.Low, "3 of 8 connections were also bad"},
 		"other server, others bad":          {record.Retest{Line: record.LineProven, Server: server}, false, assess.High, "not the original server"},
 		"other server, others clean":        {record.Retest{Line: record.LineProven, Server: server}, true, assess.Medium, "not the original server"},
 		"other server unproven, others bad": {record.Retest{Line: record.LineUnproven, Server: server}, false, assess.Medium, "does not count either way"},
@@ -49,22 +51,26 @@ func TestAltPathNeedsProofOfTheLine(t *testing.T) {
 }
 
 // One bad batch is not a repeat, and a backup-line re-test that was not
-// shown to use the other line is not one either: only a proven one counts.
-func TestUnprovenBackupLineIsNotARepeat(t *testing.T) {
+// shown to use the other line, or whose bad connections only lost packets, is
+// not one either.
+func TestBackupLineThatIsNotARepeat(t *testing.T) {
 	const notRepeated = "not repeated on the same target"
 	for name, c := range map[string]struct {
 		line   string
+		lossy  int // of the 8 bad connections
 		want   string
 		repeat bool // the "not repeated" line should be present
 	}{
-		"unproven bad": {record.LineUnproven, assess.Medium, true},
-		"proven bad":   {record.LineProven, assess.Low, false},
+		"unproven bad":                    {record.LineUnproven, 0, assess.Medium, true},
+		"proven bad":                      {record.LineProven, 0, assess.Low, false},
+		"proven, all lossy":               {record.LineProven, 8, assess.Medium, true},
+		"proven, one stalled among lossy": {record.LineProven, 7, assess.Low, false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			r := rounds(1,
 				round{"ghcr-blob", "fastly", "ipv4", "185.199.109.154", 0, sim.Flows(8, 1, sim.Stuck)},
 				control)
-			r.Retests = []record.Retest{{Kind: record.RetestAltPath, Target: "ghcr-blob", Group: "fastly", Total: 8, Bad: 8, Line: c.line}}
+			r.Retests = []record.Retest{{Kind: record.RetestAltPath, Target: "ghcr-blob", Group: "fastly", Total: 8, Bad: 8, Lossy: c.lossy, Line: c.line}}
 			v := expect(t, assess.Assess(r, th), 1, assess.SegISPOrInterconnect, c.want)
 			ev := strings.Join(v.Evidence, "\n")
 			if got := strings.Contains(ev, notRepeated); got != c.repeat {
