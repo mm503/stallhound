@@ -172,6 +172,9 @@ If no group had a bad batch but ping latency rose by a median of more than
 at medium confidence: the transfers were healthy, and the queue at your
 bottleneck fills under load.
 
+Pattern 14 comes from the short-request check alone; see
+[Delayed short requests](#delayed-short-requests).
+
 Patterns 3 and 5 are not verdicts. Pattern 3 (interconnect congestion at the
 same hours on several days) needs history, so one run cannot find it; loss
 confined to one network comes out as pattern 1 or 6. Pattern 5 (a local
@@ -222,9 +225,51 @@ groups were clean: a test server can be slow by itself. Then:
   a fault fixed to that connection's route: it may come and go, or show only
   while transfers run in parallel. Those few repeats do not lower the
   confidence by themselves.
-- An alternate-path re-test of at least four connections that was clean
-  through the backup WAN raises it one level; one that was also bad lowers it
-  one level.
+- A backup-line re-test of at least four connections changes it only when it
+  was shown to use the other line. One that was also bad lowers it one level.
+  One that was clean raises it one level with `source_ip`. With `addresses` it
+  went to another server address, so it raises it only when the `other_edges`
+  re-test had bad connections too; otherwise a fault in the first server
+  explains the result as well.
+
+### Delayed short requests
+
+`--short` finds a fault that downloads and pings miss: a few percent of small
+requests wait for a lost packet to be sent again. A request is **slow** when its
+first byte takes at least 150 ms longer than the median of its own line, or when
+it fails or times out. A line is **affected** when at least 3 of its requests,
+and at least 1%, were slow.
+
+| Main line | Backup line | Segment | Confidence |
+| --- | --- | --- | --- |
+| Affected | Shown to be another line, not affected, and the difference is unlikely to be chance | The main line, or its provider's path to that content network | Medium |
+| Affected | The same, but the difference can be chance | The same | Low |
+| Affected | Affected | Something both share: this computer, the LAN, the router or the content network | Low |
+| Affected | Not tested, or not shown to be another line | Unknown | Low |
+| Not affected | Affected | No verdict; a hint names the backup line | |
+
+A request that fails counts as slow, so a backup line that is mostly down, with
+nearly every request failing, is affected too: when the main line is affected,
+that reads as both affected. The result block shows how many requests had no
+answer. When none over the backup line was answered, nothing shows which line
+they used, and it counts as not shown to be another line.
+
+"Unlikely to be chance" is a one-sided Fisher exact test on the two slow counts,
+below 0.05. With 200 requests over each line that takes 5 slow against 0, 7
+against 1 or 9 against 2.
+
+What 200 requests can show, if slow requests are independent:
+
+| True share of slow requests | Chance the line is called affected |
+| --- | --- |
+| 0.15% | 0.4% |
+| 0.5% | 8% |
+| 1% | 32% |
+| 2.5% | 88% |
+| 5% | 99.8% |
+
+So a clean result means no delays were seen in 200 requests, not that the line
+has none.
 
 ### The confidence cap
 
@@ -236,7 +281,8 @@ repeated when:
 - two bad batches belong to the **same stream** (target, direction and
   family). One bad batch on each of two targets is not a repeat; or
 - a follow-up re-test of one of its targets that had a bad batch had bad
-  connections; or
+  connections (a backup-line re-test counts only when it was shown to use the
+  other line); or
 - a capture for such a target placed the loss, upstream of the router or on
   the LAN side.
 
@@ -282,7 +328,7 @@ none was bad:
 | `fixed_port` | Four connections, one after another, from the affected connection's local port to the same edge | A per-connection path fault follows the port; a line fault does not |
 | `family_swap` | A batch over the other IP family | Whether one family is affected |
 | `repeat` | For an upload, instead of the others: the same upload twice more, to the same server | Whether the upload is bad again |
-| `alt_path` | A batch from the `alt_path` source address, routed out the backup WAN | Clean results clear the host, the LAN and the target |
+| `alt_path` | A batch over the backup line: from the `alt_path` source address, or to its reserved server address | When it was shown to use the other line, clean results clear this computer and the LAN, and with a source address the target too |
 | server ping | 56-byte pings to the affected edge IP for 8 s, five a second, with nothing else running | Whether packets to that server are lost with no load at all. The run's other pings go to fixed hosts and say nothing about it |
 
 They run in this order. The fixed-port repeats come before the other edges

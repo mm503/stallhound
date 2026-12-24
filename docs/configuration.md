@@ -94,16 +94,17 @@ target came from.
 | `kind` | all | required | One of the kinds below |
 | `group` | all | `ungrouped` (`service` for `tcp_connect`, `mlab` for `ndt7`) | Content network or provider group |
 | `families` | all but `ndt7` | `[ipv4, ipv6]`, or `[ipv4]` with `ipv6: false` | IP families to probe, as separate batches |
-| `url` | `http_parallel`, `http_long`, `upload` | required | `http://` or `https://` |
+| `url` | `http_parallel`, `http_long`, `upload`, `http_short` | required | `http://` or `https://` |
 | `auth` | `http_parallel`, `http_long` | none | `ghcr_anonymous`: fetch an anonymous pull token for a `https://ghcr.io/v2/<repo>/blobs/<digest>` URL |
 | `flows` | `http_parallel` | `8` | Connections per batch, from 1 to 16 (`-n` overrides it) |
 | `range` | `http_parallel` | `20MiB` | Bytes requested per connection (`--size` overrides it, and also rewrites a `bytes=` query parameter in the URL, as in cloudflare's `__down?bytes=N`, which ignores Range) |
-| `timeout` | `http_parallel`, `upload`, `tcp_connect` | `15s`, `30s`, `5s` | Per-connection deadline. Must be above zero |
+| `timeout` | `http_parallel`, `upload`, `tcp_connect`, `http_short` | `15s`, `30s`, `5s`, `5s` | Per-connection deadline. Must be above zero |
+| `requests` | `http_short` | `200` | Requests over each internet line, from 100 to 400 |
 | `duration` | `http_long` | `60s` | How long the connection is held. Must be above zero |
 | `rate_mbps` | `http_long` | `200` | Download rate cap. Must be above zero |
 | `size` | `upload` | `20MiB` | Bytes posted (`--size` overrides it) |
 | `addr` | `icmp`, `tcp_connect` | required | Host for `icmp`; `host:port` for `tcp_connect` |
-| `rate` | `icmp` | `5` | Echoes per second, shared between the 56-byte and 1472-byte sizes. Above zero, at most 5 |
+| `rate` | `icmp`, `http_short` | `5` | Echoes per second, shared between the 56-byte and 1472-byte sizes; or requests per second, shared between the internet lines. Above zero, at most 5 |
 | `tls` | `tcp_connect` | on for port 443 | Force or skip the TLS handshake |
 
 ### Kinds
@@ -114,6 +115,7 @@ target came from.
 | `http_long` | With `--long` | One connection held for `duration` at `rate_mbps` |
 | `upload` | After the downloads of each round, `--repeat` times, unless `--no-up` | HTTP POST of `size` bytes to a sink |
 | `ndt7` | With `--ndt7` | M-Lab NDT download and upload. The run prints the speeds; the server's retransmission ratio is measured but not used in the verdict |
+| `http_short` | With `--short`, once, before the downloads | `requests` small requests, each on a new connection, over the main line and, with the `alt_path` plugin, the backup line in turn. Counts the slow ones. The URL should be a small page; one that reports the public address a request came from in a line `ip=…`, as Cloudflare's `/cdn-cgi/trace` does, also shows which line was used |
 | `icmp` | Before and during the batches of its `group` | Echo at 56 and 1472 bytes (1452 over IPv6), Don't Fragment set on the large size. Gives the idle baseline, then the latency and loss under load |
 | `tcp_connect` | Once per family, alongside the first download batch | Full TCP connect, plus TLS where applicable |
 
@@ -144,9 +146,13 @@ target or option that breaks them:
 | --- | --- |
 | `icmp` target | `rate` above 5 per second |
 | `http_parallel` target, or `-n` | more than 16 flows per batch |
+| `http_short` target | `rate` above 5 per second, or more than 400 requests |
 | `--every` | below 15 s between repeats of one target |
 
-Each `tcp_connect` target connects once per family per run.
+Each `tcp_connect` target connects once per family per run. `http_short` is the
+one kind that connects to a server many times, which is why it needs `--short`.
+Each of its requests uses its own local port, so `capture.port_range` must have
+as many ports as it makes requests: 400 by default with two lines.
 
 ## `plugins`
 
@@ -157,7 +163,7 @@ been checked against real hardware.
 | --- | --- | --- |
 | `wan_capture` | `ssh` (e.g. `admin@pfsense.lan`), `interface` (the router's WAN interface), `seconds` (default 30, at least 1) | Runs `tcpdump` on the router over SSH during a follow-up and records where loss first appears. It is used only together with the packet capture on this computer (run with `sudo`), which is what tells the test's own connections from other devices' |
 | `gateway` | `ssh`, `command` (default `pfSsh.php playback gatewaystatus`) | Reads gateway status before and after the run; a change is treated as a failover |
-| `alt_path` | `source_ip` | A second address on this computer that the router routes out the backup WAN; used by the backup-WAN re-test |
+| `alt_path` | One of `addresses` and `source_ip` | A second internet line, for the backup-line re-test and `--short`. See [A second internet line](#a-second-internet-line) |
 | `optics` | `kind` (default `bgw320_http`; accepted but not used yet), `url`, `rx_pattern`, `tx_pattern`, `low_threshold` (default 0.5) | Reads optical receive power from the ISP gateway's status page once, at the start of the run |
 
 The SSH plugins run `ssh -o BatchMode=yes`, so you need a key the router
@@ -168,6 +174,69 @@ The optics defaults target an AT&T BGW320 at
 `http://192.168.1.254/cgi-bin/broadbandstatistics.ha`. The page
 layout and its units are not verified; each pattern is a regular expression
 whose first capture group is the number, and you may need to adjust it.
+
+### A second internet line
+
+`alt_path` tells stallhound how to send a test over your backup line. The
+router does the sending; stallhound does not change its settings. Set one of:
+
+- `addresses`: server addresses that the router sends out the backup line. This
+  computer needs no change.
+- `source_ip`: a second address of this computer that the router sends out it.
+
+```yaml
+plugins:
+  alt_path:
+    addresses:
+      speed.cloudflare.com: 172.67.70.1
+      deb.debian.org: 151.101.194.132
+```
+
+Each key is the server name of a target's URL, after redirects. The address
+must serve that name:
+
+- For `speed.cloudflare.com`, `172.67.70.1` worked on 2026-12-23. Some other
+  Cloudflare addresses answer HTTP 403.
+- For `deb.debian.org`, use one of the name's own addresses
+  (`dig +short deb.debian.org`). Other addresses of its content network fail
+  the certificate check.
+
+stallhound asks each address for one byte before the tests, and lists the
+backup test under `Not run`, with the reason, when it does not answer. No normal
+test uses a reserved address, whatever name it belongs to. A target whose own
+address is reserved is refused.
+
+On pfSense, for each address:
+
+1. Under **System > Routing > Static Routes**, add the address with a `/32`
+   mask, and choose the backup line's gateway.
+2. If the firewall rule that lets your computer out names a gateway or a
+   gateway group, that rule wins over the static route. Add a rule above it for
+   the same address that names the backup gateway.
+
+**Every device on your network then reaches these addresses over the backup
+line**, not only stallhound.
+
+stallhound checks which line was used by asking Cloudflare's `/cdn-cgi/trace`
+page, over both lines, which public address it sees:
+
+| What it sees | What happens |
+| --- | --- |
+| Two addresses | The backup result counts |
+| The same address | The backup result is dropped, with the reason under `Not run`: the route is missing, or the router has switched to the backup line |
+| No answer, or no address translation on your router | The result is shown, marked as not shown to use the other line, and changes nothing |
+
+It compares the addresses in memory and never prints or logs them. With
+`addresses`, each server has to have that page itself. `deb.debian.org` does
+not, so its backup re-tests are always shown and never counted.
+
+The comparison has one blind spot. If your provider gives one line several
+public addresses and picks one by destination, one line can look like two when
+you use `addresses`. To check, remove the static route (and the firewall rule,
+if you added one) for a moment and run it again: the backup result should be
+dropped as the same line.
+
+This has not been tried with a real router and two lines.
 
 ## Keys that are refused
 
