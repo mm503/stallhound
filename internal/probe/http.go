@@ -576,6 +576,9 @@ func (e *Env) Validate(ctx context.Context, t *config.Target, family string) err
 		}
 		return nil
 	}
+	if t.Kind == config.KindHTTPShort {
+		return nil // resolving it was a request like the ones it will make
+	}
 	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, final, nil)
 	req.Header = hdr
 	req.Header.Set("User-Agent", e.UserAgent())

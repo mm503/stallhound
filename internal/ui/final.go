@@ -61,13 +61,14 @@ func Final(w io.Writer, rep *run.Report, color, verbose bool) {
 	}
 
 	speeds(w, rep, pal)
+	shorts(w, rep)
 	connections(w, rep, pal, verbose)
 	retests(w, rep, pal, verbose)
 
 	fmt.Fprintln(w)
 	if !rep.Result.Fault() {
 		finished := slices.ContainsFunc(rep.Batches, func(b *probe.Batch) bool { return !isRetest(b) && b.Refused == 0 })
-		if finished {
+		if finished || len(rep.Short) > 0 {
 			fmt.Fprintln(w, pal.bold("Verdict   No fault found"))
 			field(w, "", "Intermittent faults can hide from one run: stallhound check --repeat 10")
 		} else {
@@ -78,7 +79,11 @@ func Final(w io.Writer, rep *run.Report, color, verbose bool) {
 		fmt.Fprintln(w, pal.red(pal.bold(fmt.Sprintf("Verdict   %s (pattern %d)", v.Name, v.Pattern))))
 		field(w, "Where", v.Segment)
 		field(w, "How sure", v.Confidence)
-		field(w, "Affected", affected(rep, v.Groups))
+		if v.Pattern == 14 {
+			field(w, "Affected", slowTargets(rep, v.Groups))
+		} else {
+			field(w, "Affected", affected(rep, v.Groups))
+		}
 		var because []string
 		for _, e := range v.Evidence {
 			because = append(because, "- "+e)

@@ -615,3 +615,56 @@ func TestEraseStartsAtTheFirstColumn(t *testing.T) {
 		t.Errorf("erase wrote %q", got)
 	}
 }
+
+// shortReport is a run whose short-request check gave lines.
+func shortReport(lines ...record.Short) *run.Report {
+	rep := report(false)
+	for i := range lines {
+		l := &lines[i]
+		l.Target, l.Host, l.Group, l.Family = "cloudflare-short", "speed.cloudflare.com", "cloudflare", "ipv4"
+	}
+	rep.Short = lines
+	var ab []assess.Batch
+	for _, b := range rep.Batches {
+		ab = append(ab, assess.Batch{Conns: b.Conns})
+	}
+	rep.Result = assess.Assess(assess.Run{Batches: ab, Short: lines}, config.Default().Classify)
+	if rep.Result.Fault() {
+		rep.Next = []string{"stallhound check --short"}
+	}
+	return rep
+}
+
+func TestFinalShortOneLine(t *testing.T) {
+	var buf bytes.Buffer
+	Final(&buf, shortReport(record.Short{Sent: 200, Slow: 6, Failed: 1, MedianMs: 58, SlowestMs: 1480}), false, false)
+	golden(t, "final_short_one_line", buf.String())
+}
+
+func TestPlainShort(t *testing.T) {
+	var buf bytes.Buffer
+	p := NewPlain(&buf)
+	p.Event(run.ShortProgress{Target: "cloudflare-short", Done: 3, Total: 200}) // no line of its own
+	p.Event(run.ShortDone{Target: "cloudflare-short", Lines: shortReport(record.Short{Sent: 200, Slow: 6, MedianMs: 58, SlowestMs: 1480}).Short})
+	if want := "cloudflare-short  main line  200 sent  median 58 ms  slowest 1,480 ms  6 slow\n"; !strings.HasSuffix(buf.String(), want) || strings.Count(buf.String(), "\n") != 1 {
+		t.Errorf("got %q, want one line ending in %q", buf.String(), want)
+	}
+}
+
+// The live view has one row per line, and none once the check is done.
+func TestLiveShortProgress(t *testing.T) {
+	var buf bytes.Buffer
+	l := NewLive(&buf, 100, false)
+	l.Event(run.ShortProgress{Target: "cloudflare-short", Done: 50, Total: 200})
+	l.Event(run.ShortProgress{Target: "cloudflare-short", Done: 49, Total: 200}) // ended out of order
+	l.Event(run.ShortProgress{Target: "cloudflare-short", Backup: true, Done: 48, Total: 200})
+	l.redraw(time.Now())
+	out := buf.String()
+	if l.drawn != 2 || !strings.Contains(out, "main line") || !strings.Contains(out, "50 of 200") || !strings.Contains(out, "backup line") || !strings.Contains(out, "48 of 200") {
+		t.Errorf("%d rows drawn, want one per line:\n%s", l.drawn, out)
+	}
+	l.Event(run.ShortDone{Target: "cloudflare-short"})
+	if l.drawn != 0 {
+		t.Errorf("%d rows left after the check ended", l.drawn)
+	}
+}

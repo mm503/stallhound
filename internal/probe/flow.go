@@ -22,21 +22,24 @@ import (
 
 // FlowSpec describes one instrumented HTTP transfer on its own connection.
 type FlowSpec struct {
-	Probe     string
-	Batch     string
-	Target    *config.Target
-	Index     int // position in the batch, from 0
-	Family    string
-	URL       string
-	Header    http.Header
-	IP        netip.Addr // edge IP to connect to
-	Dial      DialOpts
-	Timeout   time.Duration
-	Range     int64   // download: request the first Range bytes (0 = whole object)
-	Upload    int64   // upload: POST this many bytes
-	HoldFor   bool    // reaching the timeout is success (http_long)
-	RateMbps  float64 // download rate cap
-	Retest    string
+	Probe    string
+	Batch    string
+	Target   *config.Target
+	Index    int // position in the batch, from 0
+	Family   string
+	URL      string
+	Header   http.Header
+	IP       netip.Addr // edge IP to connect to
+	Dial     DialOpts
+	Timeout  time.Duration
+	Range    int64   // download: request the first Range bytes (0 = whole object)
+	Upload   int64   // upload: POST this many bytes
+	HoldFor  bool    // reaching the timeout is success (http_long)
+	RateMbps float64 // download rate cap
+	Retest   string
+	// Small says the answer is a small page: up to 64 KiB of it is read and
+	// kept in FlowResult.Body, and Env.Watch is not told about the flow.
+	Small     bool
 	TSOverlay time.Time // batch start, so siblings share a timestamp
 }
 
@@ -45,6 +48,7 @@ type FlowResult struct {
 	Rec    *record.Conn
 	Series []tcpinfo.Sample
 	Status int
+	Body   []byte // of a FlowSpec.Small request
 	// Start is when the connection was dialled: the zero point of Series.
 	// XferStart is when the transfer began (the first response byte for a
 	// download) and End when the flow finished. All are zero when no
@@ -110,7 +114,7 @@ func (e *Env) RunFlow(ctx context.Context, s FlowSpec) *FlowResult {
 			mu.Lock()
 			pc = c
 			mu.Unlock()
-			if e.Watch != nil {
+			if e.Watch != nil && !s.Small {
 				want := s.Range
 				if s.Upload > 0 {
 					want = s.Upload
@@ -172,6 +176,17 @@ func (e *Env) RunFlow(ctx context.Context, s FlowSpec) *FlowResult {
 		case s.Upload > 0:
 			io.Copy(io.Discard, io.LimitReader(resp.Body, 1<<20))
 			rec.Complete = true
+		case s.Small:
+			res.Body, err = io.ReadAll(io.LimitReader(resp.Body, 64<<10))
+			bodyBytes = int64(len(res.Body))
+			switch {
+			case err == nil:
+				rec.Complete = true
+			case ctx.Err() != nil:
+				rec.ErrKind, rec.Err = record.ErrTimeout, fmt.Sprintf("incomplete after %s", s.Timeout)
+			default:
+				rec.ErrKind, rec.Err = record.ErrReset, err.Error()
+			}
 		default:
 			want, why := expectedBody(resp, s)
 			if why != "" {
