@@ -122,8 +122,8 @@ Below the table:
   target first. `-v` lists every connection.
 - **Re-tests of** a target: the follow-up tests that ran (see below), and a
   ping to the affected server.
-- **Verdict**: the fault pattern, or "No fault found". If no batch finished
-  it says "No result: no batch finished".
+- **Verdict**: the fault pattern, or "No fault found". If no batch and no
+  short requests finished, it says "No result: no batch finished".
 - **Where**: the part of the path the fault is most likely in.
 - **How sure**: low, medium or high.
 - **Affected**: the groups the verdict applies to, each with its targets

@@ -184,6 +184,14 @@ func TestFindBackupOfATargetThatDoesNotResolve(t *testing.T) {
 	if b != nil || err == nil || !strings.Contains(err.Error(), "127.0.0.1:1") || strings.Contains(err.Error(), "/f") || strings.Contains(err.Error(), "secret") {
 		t.Errorf("configured: %+v, %v; want the reason without the URL", b, err)
 	}
+	// The address may be given for the redirect's host alone.
+	srv = httptest.NewServer(http.RedirectHandler("http://localhost:1/f?sig=secret", http.StatusFound))
+	t.Cleanup(srv.Close)
+	e = testEnv(t, fmt.Sprintf("  - {name: lo, kind: http_parallel, url: %q, families: [ipv4]}\nplugins: {alt_path: {addresses: {localhost: 127.0.0.2}}}\n", srv.URL))
+	b, err = e.FindBackup(context.Background(), e.Cfg.Target("lo"))
+	if b != nil || err == nil || !strings.Contains(err.Error(), "127.0.0.1:1") || strings.Contains(err.Error(), "/f") || strings.Contains(err.Error(), "secret") {
+		t.Errorf("configured for the redirect's host: %+v, %v; want the reason without the URL", b, err)
+	}
 }
 
 // One IP family that fails does not hide a backup over the other: the server

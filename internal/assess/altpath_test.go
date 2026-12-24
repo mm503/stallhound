@@ -79,3 +79,33 @@ func TestBackupLineThatIsNotARepeat(t *testing.T) {
 		})
 	}
 }
+
+// Two targets of one group were followed up. The backup re-test that counts
+// decides, whichever ran last: here it takes back the level that the
+// fixed-port repeats gave.
+func TestBackupRetestThatCountsOutweighsTheOthers(t *testing.T) {
+	alt := func(target, line string, lossy int) record.Retest {
+		return record.Retest{Kind: record.RetestAltPath, Target: target, Group: "fastly", Total: 8, Bad: 8, Lossy: lossy, Line: line}
+	}
+	stalled := alt("ghcr-blob", record.LineProven, 0)
+	lossy := alt("debian-fastly", record.LineProven, 8)
+	unproven := alt("debian-fastly", record.LineUnproven, 0)
+	for name, alts := range map[string][]record.Retest{
+		"lossy last":     {stalled, lossy},
+		"lossy first":    {lossy, stalled},
+		"unproven last":  {stalled, unproven},
+		"unproven first": {unproven, stalled},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := rounds(1,
+				round{"ghcr-blob", "fastly", "ipv4", "185.199.109.154", 0, sim.Flows(8, 1, sim.Stuck)},
+				round{"debian-fastly", "fastly", "ipv4", "151.101.2.132", 0, sim.Flows(8, 1, sim.Stuck)},
+				control)
+			r.Retests = append([]record.Retest{{Kind: record.RetestFixedPort, Target: "ghcr-blob", Group: "fastly", Total: 4, Bad: 4}}, alts...)
+			v := expect(t, assess.Assess(r, th), 1, assess.SegISPOrInterconnect, assess.Medium)
+			if ev := strings.Join(v.Evidence, "\n"); !strings.Contains(ev, "8 of 8 connections were also bad") {
+				t.Errorf("the bad backup re-test is not in the evidence:\n%s", ev)
+			}
+		})
+	}
+}
