@@ -39,6 +39,10 @@ type Batch struct {
 	// SetupErr says why the batch could not be prepared, when it could not:
 	// no measured connection opened, and Conns holds one record of that.
 	SetupErr string
+	// Line says, for a batch over the second line, whether it was shown to
+	// have used it: record.LineProven, LineUnproven, or LineSame, in which
+	// case it does not count.
+	Line string
 	// TotalMbps is the combined rate of the batch's connections at their
 	// peak (tcpinfo.PeakMbps); 0 when unknown or when they ran one after
 	// another.
