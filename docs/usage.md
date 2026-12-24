@@ -21,7 +21,8 @@ add `--short`. It makes 200 small requests to Cloudflare, five a second, and
 counts the slow ones. That adds about 40 seconds. With a
 [second internet line](configuration.md#a-second-internet-line) set up, it tests
 both lines in turn, in about 80 seconds, and says whether the delays follow the
-line. To run only that check, use
+line. With `addresses`, it tests both only when `speed.cloudflare.com` has an
+entry. To run only that check, use
 `stallhound --short --no-controls cloudflare-short`.
 
 A default run moves about 2 GB. Use `--size 5MiB` or `-n 4` on a slow or

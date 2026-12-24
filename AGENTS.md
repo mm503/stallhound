@@ -75,9 +75,9 @@ rules and thresholds.
   batches of at most 16) and `run.Options.Validate` (repeats of one target at
   least 15 s apart). Each `tcp_connect` target connects once per family per
   run. `http_short` is the exception: at most 5 requests a second and 400 per
-  line, only with `--short`. Faster probes get rate-limited by CDNs and read
-  as loss that is not there. Tests must not probe public hosts; use `httptest`
-  servers on loopback.
+  line, only with `--short` or when named. Faster probes get rate-limited by
+  CDNs and read as loss that is not there. Tests must not probe public hosts;
+  use `httptest` servers on loopback.
 - **A backup result counts only when `Retest.Line` or `Short.Line` is
   `LineProven`.** Never treat `LineUnproven` or an empty value as another
   line. The public addresses compared for it are never printed, logged or put

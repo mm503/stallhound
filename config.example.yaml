@@ -43,7 +43,8 @@ targets:
   #   kind: http_parallel
   #   url: https://example.com/a-stable-public-object-of-20MiB-or-more
   #
-  # Many small requests, to find a few that are delayed. It needs --short.
+  # Many small requests, to find a few that are delayed. It runs with --short
+  # or when named.
   # requests is per internet line, from 100 to 400. Use a small page:
   # - name: short-example
   #   group: example
