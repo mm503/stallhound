@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.2.7](https://github.com/mm503/stallhound/compare/v0.2.6...v0.2.7) (2026-12-24)
+
+
+### Features
+
+* send short requests in parallel batches, 400 per line ([2f6fa1f](https://github.com/mm503/stallhound/commit/2f6fa1f3e76ec66fd50b28ab428089196e231f5b))
+
 ## [0.2.6](https://github.com/mm503/stallhound/compare/v0.2.5...v0.2.6) (2026-12-24)
 
 
