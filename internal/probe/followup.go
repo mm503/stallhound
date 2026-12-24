@@ -127,6 +127,9 @@ func summarizeRetest(kind string, t *config.Target, edge netip.Addr, fam string,
 		if record.IsBad(c.Class) {
 			r.Bad++
 		}
+		if c.Class == record.ClassLossy {
+			r.Lossy++
+		}
 		if c.OOORatio != nil {
 			sum += *c.OOORatio
 			n++

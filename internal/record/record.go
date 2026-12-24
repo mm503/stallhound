@@ -216,6 +216,7 @@ type Retest struct {
 	LocalPort int      `json:"local_port,omitempty"`
 	Total     int      `json:"total"`
 	Bad       int      `json:"bad"`
+	Lossy     int      `json:"lossy,omitempty"` // of the Bad ones, those bad only for packets out of order (ClassLossy)
 	MeanOOO   *float64 `json:"mean_ooo,omitempty"`
 	Note      string   `json:"note,omitempty"`
 	// Line says, for an alt_path re-test, whether it was shown to have left

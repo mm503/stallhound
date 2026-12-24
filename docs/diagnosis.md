@@ -226,7 +226,9 @@ groups were clean: a test server can be slow by itself. Then:
   while transfers run in parallel. Those few repeats do not lower the
   confidence by themselves.
 - A backup-line re-test of at least four connections changes it only when it
-  was shown to use the other line. One that was also bad lowers it one level.
+  was shown to use the other line. One that was also bad lowers it one level,
+  unless every bad connection was only `lossy`: the backup line's speed is not
+  known, and filling a slower line loses packets too, so that changes nothing.
   One that was clean raises it one level with `source_ip`. With `addresses` it
   went to another server address, so it raises it only when the `other_edges`
   re-test had bad connections too; otherwise a fault in the first server
@@ -282,7 +284,7 @@ repeated when:
   family). One bad batch on each of two targets is not a repeat; or
 - a follow-up re-test of one of its targets that had a bad batch had bad
   connections (a backup-line re-test counts only when it was shown to use the
-  other line); or
+  other line, and not when every bad connection was only `lossy`); or
 - a capture for such a target placed the loss, upstream of the router or on
   the LAN side.
 
