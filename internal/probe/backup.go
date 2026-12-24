@@ -2,11 +2,14 @@ package probe
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
 	"net/netip"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 
@@ -19,28 +22,122 @@ import (
 const defaultTraceURL = "https://speed.cloudflare.com/cdn-cgi/trace"
 
 // Backup is how one target is reached over the second line: from another
-// address of this computer (SourceIP).
+// address of this computer (SourceIP), or at a server address the router
+// sends out that line (Server). One of the two is set.
 type Backup struct {
 	SourceIP string
+	Server   netip.Addr
 	TraceURL string // the page that shows which line a request used
 }
 
 // Family is the IP family the second line is reached over.
 func (b *Backup) Family() string {
-	if a, err := netip.ParseAddr(b.SourceIP); err == nil && a.Unmap().Is6() {
+	a := b.Server
+	if !a.IsValid() {
+		a, _ = netip.ParseAddr(b.SourceIP)
+	}
+	if a.Unmap().Is6() {
 		return "ipv6"
 	}
 	return "ipv4"
 }
 
+// where says how the second line was reached, for a re-test's note.
+func (b *Backup) where() string {
+	if b.Server.IsValid() {
+		return "to " + b.Server.String()
+	}
+	return "from " + b.SourceIP
+}
+
+// opts are the batch options that send a batch over the second line.
+func (b *Backup) opts() BatchOpts {
+	return BatchOpts{SourceIP: b.SourceIP, PinIP: b.Server, Backup: true}
+}
+
 // FindBackup says how t is reached over the second line; nil when the
-// config names no way.
-func (e *Env) FindBackup(_ context.Context, _ *config.Target) (*Backup, error) {
+// config names no way for it. A reserved server address is asked for one
+// byte of the target first: the error is why it cannot serve it. That is
+// the address's fault and not the target's, so it never marks the target as
+// refused.
+func (e *Env) FindBackup(ctx context.Context, t *config.Target) (*Backup, error) {
 	ap := e.Cfg.Plugins.AltPath
 	if ap == nil {
 		return nil, nil
 	}
-	return &Backup{SourceIP: ap.SourceIP, TraceURL: e.TraceURL}, nil
+	if ap.SourceIP != "" {
+		return &Backup{SourceIP: ap.SourceIP, TraceURL: e.TraceURL}, nil
+	}
+	for _, family := range t.Families {
+		if !slices.ContainsFunc(ap.Reserved(), func(a netip.Addr) bool { return a.Is4() == (family == "ipv4") }) {
+			continue
+		}
+		final, hdr, err := e.resolveURL(ctx, t, family)
+		if err != nil {
+			return nil, err
+		}
+		u, err := url.Parse(final)
+		if err != nil {
+			return nil, err
+		}
+		server, ok := ap.Address(u.Hostname())
+		if !ok || server.Is4() != (family == "ipv4") {
+			continue
+		}
+		if err := e.checkServer(ctx, final, hdr, server); err != nil {
+			return nil, fmt.Errorf("%s cannot serve %s: %w", server, u.Hostname(), err)
+		}
+		return &Backup{Server: server, TraceURL: u.Scheme + "://" + u.Host + "/cdn-cgi/trace"}, nil
+	}
+	return nil, nil
+}
+
+// checkServer asks server for the first byte of link.
+func (e *Env) checkServer(ctx context.Context, link string, hdr http.Header, server netip.Addr) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, link, nil)
+	if err != nil {
+		return err
+	}
+	req.Header = hdr.Clone()
+	req.Header.Set("User-Agent", e.UserAgent())
+	req.Header.Set("Range", "bytes=0-0")
+	resp, err := pinnedClient(server, "", nil).Do(req)
+	if err != nil {
+		var ue *url.Error
+		if errors.As(err, &ue) {
+			err = ue.Err // the URL is known, and may carry a token
+		}
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusPartialContent {
+		return fmt.Errorf("it answered HTTP %d", resp.StatusCode)
+	}
+	return nil
+}
+
+// pinnedClient makes small uninstrumented requests to one server address,
+// whatever the URL's name resolves to, from sourceIP when that is set.
+// local, when not nil, gets the address each connection came from.
+func pinnedClient(server netip.Addr, sourceIP string, local *netip.Addr) *http.Client {
+	d := &net.Dialer{Timeout: 5 * time.Second}
+	if sourceIP != "" {
+		d.LocalAddr = &net.TCPAddr{IP: net.ParseIP(sourceIP)}
+	}
+	return &http.Client{Timeout: 5 * time.Second, Transport: &http.Transport{
+		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+			_, port, err := net.SplitHostPort(addr)
+			if err != nil {
+				return nil, err
+			}
+			c, err := d.DialContext(ctx, network, net.JoinHostPort(server.String(), port))
+			if err == nil && local != nil {
+				*local = c.LocalAddr().(*net.TCPAddr).AddrPort().Addr().Unmap()
+			}
+			return c, err
+		},
+		DisableKeepAlives: true,
+	}, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 }
 
 // seenFrom is the public address a server saw a request come from. own says
@@ -67,31 +164,13 @@ func traceAddr(body []byte) (netip.Addr, bool) {
 // sourceIP (or the default address when that is empty). It is a small
 // request beside the measurements, so it is not instrumented.
 func (e *Env) publicAddr(ctx context.Context, page string, server netip.Addr, sourceIP string) (seenFrom, bool) {
-	d := &net.Dialer{Timeout: 5 * time.Second}
-	if sourceIP != "" {
-		d.LocalAddr = &net.TCPAddr{IP: net.ParseIP(sourceIP)}
-	}
-	var local netip.Addr
-	c := &http.Client{Timeout: 5 * time.Second, Transport: &http.Transport{
-		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
-			_, port, err := net.SplitHostPort(addr)
-			if err != nil {
-				return nil, err
-			}
-			nc, err := d.DialContext(ctx, network, net.JoinHostPort(server.String(), port))
-			if err == nil {
-				local = nc.LocalAddr().(*net.TCPAddr).AddrPort().Addr().Unmap()
-			}
-			return nc, err
-		},
-		DisableKeepAlives: true,
-	}, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, page, nil)
 	if err != nil {
 		return seenFrom{}, false
 	}
 	req.Header.Set("User-Agent", e.UserAgent())
-	resp, err := c.Do(req)
+	var local netip.Addr
+	resp, err := pinnedClient(server, sourceIP, &local).Do(req)
 	if err != nil {
 		return seenFrom{}, false
 	}
@@ -121,7 +200,11 @@ func (e *Env) lineProof(ctx context.Context, b *Backup) string {
 	if !ok1 || first.own {
 		return record.LineUnproven
 	}
-	second, ok2 := e.publicAddr(ctx, b.TraceURL, ips[0], b.SourceIP)
+	server := ips[0]
+	if b.Server.IsValid() {
+		server = b.Server
+	}
+	second, ok2 := e.publicAddr(ctx, b.TraceURL, server, b.SourceIP)
 	switch {
 	case !ok2 || second.own:
 		return record.LineUnproven
@@ -156,8 +239,7 @@ func (e *Env) runBackup(ctx context.Context, b *Backup, test func(BatchOpts, str
 	if before == record.LineSame {
 		return sameLine
 	}
-	note := "from " + b.SourceIP
-	batch := test(BatchOpts{SourceIP: b.SourceIP}, note)
+	batch := test(b.opts(), b.where())
 	if batch == nil || ctx.Err() != nil {
 		return ""
 	}

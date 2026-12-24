@@ -5,11 +5,13 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"sync/atomic"
 	"testing"
 
 	"github.com/mm503/stallhound/internal/config"
+	"github.com/mm503/stallhound/internal/probe"
 	"github.com/mm503/stallhound/internal/record"
 )
 
@@ -56,7 +58,7 @@ func TestBackupRetestThatUsedTheMainLineIsDropped(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			shortFollowUpGap(t)
 			r, p := runner(t, server(t, true), server(t, false))
-			r.Cfg.Plugins.AltPath = &config.AltPath{SourceIP: "127.0.0.1"}
+			r.Env.Cfg.Plugins.AltPath = &config.AltPath{SourceIP: "127.0.0.1"}
 			r.Env.TraceURL = trace(t, c.nth).URL
 			rep := r.Run(context.Background(), p)
 			if got := altRetests(rep); len(got) != c.want {
@@ -73,5 +75,79 @@ func TestBackupRetestThatUsedTheMainLineIsDropped(t *testing.T) {
 				t.Errorf("the report shows a public address: %s", all)
 			}
 		})
+	}
+}
+
+// addressRunner checks one target at "localhost", with 127.0.0.1 named as
+// its reserved address. Loopback has one IPv4 address on every system, so it
+// stands for both servers: the resolver does not hide it, and the server
+// tells requests apart by their order.
+func addressRunner(t *testing.T, srv *httptest.Server) (*Runner, Plan) {
+	t.Helper()
+	r, _ := runner(t, srv, srv)
+	u, _ := url.Parse(srv.URL)
+	cfg, err := config.Parse([]byte(fmt.Sprintf(`
+builtin_targets: false
+asn_lookup: off
+targets:
+  - {name: cdn, group: cdn, kind: http_parallel, url: "http://localhost:%s/f", range: 2MiB, timeout: 3s, families: [ipv4]}
+plugins: {alt_path: {addresses: {localhost: 127.0.0.1}}}
+`, u.Port())))
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := MakePlan(cfg, r.Opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.Cfg, r.Env.Cfg, r.Env.DNS = cfg, cfg, probe.NewResolver("127.0.0.1:1", nil)
+	return r, p
+}
+
+// A reserved address that cannot serve the name costs the backup test only.
+func TestBadReservedAddressLeavesTheNormalTests(t *testing.T) {
+	whole := server(t, false).Config.Handler
+	var small atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// One-byte requests: the target's validation, then the backup
+		// check's own to the normal server, then the one to the reserved.
+		if r.Header.Get("Range") == "bytes=0-0" && small.Add(1) == 3 {
+			w.WriteHeader(http.StatusForbidden)
+			return
+		}
+		whole.ServeHTTP(w, r)
+	}))
+	t.Cleanup(srv.Close)
+	r, p := addressRunner(t, srv)
+	rep := r.Run(context.Background(), p)
+	if want := "{backup line test of cdn 127.0.0.1 cannot serve localhost: it answered HTTP 403}"; !strings.Contains(fmt.Sprint(rep.Skipped), want) {
+		t.Errorf("skipped = %v, want %s", rep.Skipped, want)
+	}
+	if len(rep.Batches) != 1 || rep.Batches[0].Refused != 0 {
+		t.Errorf("%d batches; want the normal one, not refused", len(rep.Batches))
+	}
+}
+
+// A refusal on the backup line discards that re-test and nothing else.
+func TestRefusedBackupRetestDoesNotRefuseTheTarget(t *testing.T) {
+	shortFollowUpGap(t)
+	// 8 connections in the batch, 8 pinned to the edge, 4 from one port.
+	srv, refused := refusing(t, 20, true)
+	r, p := addressRunner(t, srv)
+	rep := r.Run(context.Background(), p)
+	if refused.Load() == 0 {
+		t.Fatal("nothing was refused; the test does not test anything")
+	}
+	if got := altRetests(rep); len(got) != 0 {
+		t.Errorf("a refused backup re-test counts: %+v", got)
+	}
+	if _, is := r.Env.Budget.Refused("cdn"); is {
+		t.Error("the target is marked as refused")
+	}
+	if notes := strings.Join(rep.Notes, "\n"); !strings.Contains(notes, "the re-test of cdn over the backup line was refused with HTTP 429") {
+		t.Errorf("notes = %s", notes)
+	}
+	if ev := fmt.Sprint(rep.Result.Verdicts); strings.Contains(ev, "answered HTTP 429") || rep.WaitFor != "" {
+		t.Errorf("the refusal reached the verdict: %s, wait for %q", ev, rep.WaitFor)
 	}
 }
