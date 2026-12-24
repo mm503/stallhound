@@ -471,10 +471,14 @@ func (r *Runner) shortRequests(ctx context.Context, st *runState, ts []*config.T
 			if ctx.Err() != nil || st.refused(t) {
 				break
 			}
+			named := "" // the family, for the events of a target tested over both
+			if len(t.Families) > 1 {
+				named = fam
+			}
 			res, err := r.Env.RunShort(ctx, t, fam, st.backups[t.Name], func(backup bool, done, total int) {
-				st.emit(ShortProgress{Target: t.Name, Backup: backup, Done: done, Total: total})
+				st.emit(ShortProgress{Target: t.Name, Family: named, Backup: backup, Done: done, Total: total})
 			})
-			done := ShortDone{Target: t.Name}
+			done := ShortDone{Target: t.Name, Family: named}
 			switch {
 			case ctx.Err() != nil: // cut short by Ctrl-C: says nothing
 			case err != nil:
@@ -785,10 +789,7 @@ func nextSteps(rep *Report, capturing bool) []string {
 			surest = v
 		}
 	}
-	cmd := "stallhound check"
-	if rep.Options.Config != "" {
-		cmd += " --config " + shellQuote(rep.Options.Config)
-	}
+	cmd := checkCommand(rep.Options)
 	if surest.Pattern == 14 {
 		return []string{cmd + " --short"} // more requests are what it takes
 	}
@@ -820,6 +821,29 @@ func nextSteps(rep *Report, capturing bool) []string {
 		out = append(out, cmd+" --repeat 10"+target)
 	}
 	return out
+}
+
+// ShortCommand is the command that repeats the run's short requests and
+// nothing else.
+func (rep *Report) ShortCommand() string {
+	cmd := checkCommand(rep.Options) + " --short --no-controls"
+	var named []string
+	for _, s := range rep.Short {
+		if !slices.Contains(named, s.Target) {
+			named = append(named, s.Target)
+			cmd += " " + shellQuote(s.Target)
+		}
+	}
+	return cmd
+}
+
+// checkCommand is how a suggested command starts: with the config file the
+// run was given, when it was given one.
+func checkCommand(o Options) string {
+	if o.Config == "" {
+		return "stallhound check"
+	}
+	return "stallhound check --config " + shellQuote(o.Config)
 }
 
 // targetArg is the command-line argument that selects t again: its name,

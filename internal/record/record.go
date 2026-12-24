@@ -250,6 +250,9 @@ type Short struct {
 	// whether that was shown: LineProven or LineUnproven.
 	Backup bool   `json:"backup,omitempty"`
 	Line   string `json:"line,omitempty"`
+	// Server is the reserved server address the backup line's requests went
+	// to; empty when they went to the main line's servers.
+	Server string `json:"server,omitempty"`
 	Sent   int    `json:"sent"`
 	// Slow counts the requests at least ShortSlowMs over the median and the
 	// Failed ones, which never got their whole answer.

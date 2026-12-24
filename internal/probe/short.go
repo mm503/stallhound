@@ -206,6 +206,9 @@ func (e *Env) RunShort(ctx context.Context, t *config.Target, family string, b *
 	default:
 		r := backup.result(t, u.Hostname(), family)
 		r.Line = proof
+		if b.Server.IsValid() {
+			r.Server = b.Server.String()
+		}
 		out.Lines = append(out.Lines, r)
 	}
 	return out, nil

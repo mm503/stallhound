@@ -116,7 +116,8 @@ Below the table:
 
 - **Short requests**, with `--short`: for each internet line, how many requests
   were sent, the median and slowest time to the first byte, and how many were
-  slow: at least 150 ms over that line's median, or without an answer.
+  slow: at least 150 ms over that line's median, or failed. For a target tested
+  over both IPv4 and IPv6, each row names which.
 - **Bad connections**: what was measured on each, the slowest three of a
   target first. `-v` lists every connection.
 - **Re-tests of** a target: the follow-up tests that ran (see below), and a
@@ -149,7 +150,8 @@ re-test also came back bad, or when a packet capture placed the loss. That
 is what `--repeat` is for. Without one of those, a verdict is never "high".
 
 A clean run says "No fault found" and reminds you that an intermittent fault
-can hide from one run.
+can hide from one run. When only the short requests finished, it says that the
+result covers only them, and gives the command that repeats them.
 
 ## Follow-up tests
 

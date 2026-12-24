@@ -252,9 +252,14 @@ and at least 1%, were slow.
 
 A request that fails counts as slow, so a backup line that is mostly down, with
 nearly every request failing, is affected too: when the main line is affected,
-that reads as both affected. The result block shows how many requests had no
-answer. When none over the backup line was answered, nothing shows which line
-they used, and it counts as not shown to be another line.
+that reads as both affected. The result block shows how many requests failed:
+got no answer, an HTTP error or only part of the page. When none over the backup
+line got a full answer, nothing shows which line they used, and it counts as not
+shown to be another line.
+
+With `addresses` the backup requests go to another server address. When the
+verdict names the main line, the evidence then says that a fault at the main
+line's servers would look the same. The confidence stays as in the table.
 
 "Unlikely to be chance" is a one-sided Fisher exact test on the two slow counts,
 below 0.05. With 200 requests over each line that takes 5 slow against 0, 7

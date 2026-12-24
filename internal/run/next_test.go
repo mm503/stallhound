@@ -140,3 +140,17 @@ func TestNextStepsForAnUploadAndARefusal(t *testing.T) {
 		t.Errorf("WaitFor = %q; want the target that refused", rep.WaitFor)
 	}
 }
+
+// The command that repeats only the short requests names each target once and
+// gives the config that defines it.
+func TestShortCommand(t *testing.T) {
+	rep := &Report{Options: DefaultOptions(), Short: []record.Short{
+		{Target: "cloudflare-short"}, {Target: "cloudflare-short", Backup: true}, {Target: "my page"}}}
+	if got, want := rep.ShortCommand(), "stallhound check --short --no-controls cloudflare-short 'my page'"; got != want {
+		t.Errorf("command = %q, want %q", got, want)
+	}
+	rep.Options.Config, rep.Short = "my.yaml", rep.Short[:1]
+	if got, want := rep.ShortCommand(), "stallhound check --config my.yaml --short --no-controls cloudflare-short"; got != want {
+		t.Errorf("command = %q, want %q", got, want)
+	}
+}

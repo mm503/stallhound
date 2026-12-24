@@ -3,6 +3,7 @@ package assess
 import (
 	"fmt"
 	"math"
+	"slices"
 
 	"github.com/mm503/stallhound/internal/record"
 )
@@ -60,13 +61,18 @@ func shortRequests(shorts []record.Short) (vs []Verdict, hints []string) {
 				}
 			}
 		}
+		// The requests' target, with the IP family when it has results over both.
+		to := m.Target
+		if slices.ContainsFunc(shorts, func(o record.Short) bool { return o.Target == m.Target && o.Family != m.Family }) {
+			to += " over " + famName(m.Family)
+		}
 		if !affectedLine(m) {
 			if b != nil && affectedLine(b) {
-				hints = append(hints, fmt.Sprintf("Your backup line delayed %d of %d short requests to %s; your main line delayed %d of %d.", b.Slow, b.Sent, b.Target, m.Slow, m.Sent))
+				hints = append(hints, fmt.Sprintf("Your backup line delayed %d of %d short requests to %s; your main line delayed %d of %d.", b.Slow, b.Sent, to, m.Slow, m.Sent))
 			}
 			continue
 		}
-		ev := []string{shortEvidence(m)}
+		ev := []string{shortEvidence(m, to)}
 		seg, conf := SegUnknown, Low
 		switch {
 		case b == nil && unproven:
@@ -86,6 +92,9 @@ func shortRequests(shorts []record.Short) (vs []Verdict, hints []string) {
 				line += "; a difference that small can be chance"
 			}
 			ev = append(ev, line)
+			if b.Server != "" {
+				ev = append(ev, "the backup requests went to another server address, so a fault at the main line's servers would look the same")
+			}
 		}
 		v := verdict(14, seg, conf, ev...)
 		v.Groups = []string{m.Group}
@@ -95,11 +104,12 @@ func shortRequests(shorts []record.Short) (vs []Verdict, hints []string) {
 }
 
 // shortEvidence is the first line of the evidence for a line affected by
-// short requests. With no answer there is no median to name.
-func shortEvidence(m *record.Short) string {
+// short requests; to names their target. With no full answer there is no
+// median to name.
+func shortEvidence(m *record.Short, to string) string {
 	if m.MedianMs == nil || m.SlowestMs == nil {
-		return fmt.Sprintf("none of the %d short requests to %s was answered", m.Sent, m.Target)
+		return fmt.Sprintf("none of the %d short requests to %s got a full answer", m.Sent, to)
 	}
 	return fmt.Sprintf("%d of %d short requests to %s took at least %d ms longer than the median of %.0f ms, or failed; the slowest answer took %.0f ms",
-		m.Slow, m.Sent, m.Target, record.ShortSlowMs, *m.MedianMs, *m.SlowestMs)
+		m.Slow, m.Sent, to, record.ShortSlowMs, *m.MedianMs, *m.SlowestMs)
 }

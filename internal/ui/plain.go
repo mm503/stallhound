@@ -36,7 +36,7 @@ func writeEvent(w io.Writer, e run.Event, pal palette) {
 		fmt.Fprintf(w, "note     %s\n", e.Text)
 	case run.ShortDone:
 		for _, s := range e.Lines {
-			fmt.Fprintf(w, "%-15s  %s\n", e.Target, strings.Join(shortCells(s), "  "))
+			fmt.Fprintf(w, "%-15s  %s\n", e.Target, strings.Join(shortCells(s, e.Family), "  "))
 		}
 	case run.BatchDone:
 		if e.Batch.SetupErr == "" { // else there are no connections to list

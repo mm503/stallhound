@@ -68,10 +68,14 @@ func Final(w io.Writer, rep *run.Report, color, verbose bool) {
 	fmt.Fprintln(w)
 	if !rep.Result.Fault() {
 		finished := slices.ContainsFunc(rep.Batches, func(b *probe.Batch) bool { return !isRetest(b) && b.Refused == 0 })
-		if finished || len(rep.Short) > 0 {
+		switch {
+		case finished:
 			fmt.Fprintln(w, pal.bold("Verdict   No fault found"))
 			field(w, "", "Intermittent faults can hide from one run: stallhound check --repeat 10")
-		} else {
+		case len(rep.Short) > 0: // --repeat would not repeat these
+			fmt.Fprintln(w, pal.bold("Verdict   No fault found"))
+			field(w, "", "This covers the short requests only; to look again: "+rep.ShortCommand())
+		default:
 			fmt.Fprintln(w, pal.bold("Verdict   No result: no batch finished"))
 		}
 	}

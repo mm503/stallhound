@@ -31,6 +31,7 @@ type Note struct{ Text string }
 // ShortProgress says how far the short-request check over one line is.
 type ShortProgress struct {
 	Target      string
+	Family      string // set when the target is tested over both IP families
 	Backup      bool
 	Done, Total int
 }
@@ -39,6 +40,7 @@ type ShortProgress struct {
 // when it has no result.
 type ShortDone struct {
 	Target string
+	Family string // set when the target is tested over both IP families
 	Lines  []record.Short
 }
 
