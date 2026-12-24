@@ -43,6 +43,9 @@ type Batch struct {
 	// have used it: record.LineProven, LineUnproven, or LineSame, in which
 	// case it does not count.
 	Line string
+	// Backup marks a batch over the second line. A refusal of it is that
+	// line's or that server address's, not the target's.
+	Backup bool
 	// TotalMbps is the combined rate of the batch's connections at their
 	// peak (tcpinfo.PeakMbps); 0 when unknown or when they ran one after
 	// another.
@@ -74,6 +77,7 @@ type BatchOpts struct {
 	SourceIP  string
 	LocalPort int // fixed local port; flows then run one after another
 	Retest    string
+	Backup    bool // over the second line: a refusal does not mark the target
 }
 
 // plainClient makes small uninstrumented requests (tokens, redirects,
@@ -378,7 +382,7 @@ func (e *Env) finish(ctx context.Context, b *Batch, results []*FlowResult, concu
 		b.Conns = append(b.Conns, r.Rec)
 		b.Series[r.Rec] = r.Series
 	}
-	if b.Refused != 0 {
+	if b.Refused != 0 && !b.Backup {
 		e.backOff(b.Target, b.Refused) // once per batch, not once per flow
 	}
 	b.Stats = classify.Batch(b.Conns, e.Cfg.Classify)
@@ -414,7 +418,7 @@ func (e *Env) RunParallel(ctx context.Context, t *config.Target, family string, 
 		flows = o.Flows
 	}
 	b := &Batch{ID: e.NewBatchID(), Target: t, Family: family, Start: time.Now(),
-		Series: map[*record.Conn][]tcpinfo.Sample{}, Obs: p.obs}
+		Series: map[*record.Conn][]tcpinfo.Sample{}, Obs: p.obs, Backup: o.Backup}
 	results := make([]*FlowResult, flows)
 	run := func(i int) {
 		results[i] = e.RunFlow(ctx, FlowSpec{

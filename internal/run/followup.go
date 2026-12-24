@@ -139,8 +139,7 @@ func (r *Runner) followUp(ctx context.Context, st *runState, t *config.Target, c
 		}
 	}
 	since := time.Now()
-	backup, _ := r.Env.FindBackup(ctx, t)
-	res := r.Env.FollowUps(ctx, probe.FollowUpSpec{Target: t, Conn: c, Backup: backup})
+	res := r.Env.FollowUps(ctx, probe.FollowUpSpec{Target: t, Conn: c, Backup: st.backups[t.Name]})
 	if ctx.Err() != nil {
 		return // cut short by Ctrl-C: says nothing about the path
 	}
@@ -156,7 +155,9 @@ func (r *Runner) followUp(ctx context.Context, st *runState, t *config.Target, c
 		}
 		st.mu.Unlock()
 		st.emit(BatchDone{Batch: b})
-		if b.Refused != 0 && st.first("refused/"+t.Name) {
+		if b.Refused != 0 && b.Backup {
+			st.note("the re-test of %s over the backup line was refused with HTTP %d and is not counted", t.Name, b.Refused)
+		} else if b.Refused != 0 && st.first("refused/"+t.Name) {
 			st.note("%s refused a re-test with HTTP %d; that re-test is not counted, and %s is skipped for the rest of this run",
 				t.Name, b.Refused, t.Name)
 		}

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"sync"
 	"testing"
@@ -114,5 +115,76 @@ func TestBackupRetestSaysWhichLineItUsed(t *testing.T) {
 		if claims := strings.Contains(res.BackupDropped, "router changed lines"); claims != strings.Contains(c.dropped, "router changed lines") {
 			t.Errorf("%s: dropped = %q: claims a router change: %v", c.name, res.BackupDropped, claims)
 		}
+	}
+}
+
+// addressEnv is an Env whose alt_path names 127.0.0.1 for "localhost", with
+// a target there. Loopback has one IPv4 address on every system, so it
+// stands for both the normal and the reserved server: the resolver does not
+// hide it, and the server tells requests apart by their order.
+func addressEnv(t *testing.T, srv *httptest.Server) *Env {
+	t.Helper()
+	u, _ := url.Parse(srv.URL)
+	e := testEnv(t, fmt.Sprintf(`  - {name: lo, group: g, kind: http_parallel, url: "http://localhost:%s/f", range: 1MiB, families: [ipv4]}
+plugins: {alt_path: {addresses: {localhost: 127.0.0.1}}}
+`, u.Port()))
+	e.DNS = NewResolver("127.0.0.1:1", nil)
+	return e
+}
+
+func TestFindBackupChecksTheReservedAddress(t *testing.T) {
+	var n int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if n++; n == 4 { // the second check's request to the reserved address
+			w.WriteHeader(http.StatusForbidden)
+			return
+		}
+		w.WriteHeader(http.StatusPartialContent)
+	}))
+	t.Cleanup(srv.Close)
+	e := addressEnv(t, srv)
+	b, err := e.FindBackup(context.Background(), e.Cfg.Target("lo"))
+	if err != nil || b == nil || b.Server.String() != "127.0.0.1" || b.Family() != "ipv4" ||
+		b.TraceURL != strings.Replace(srv.URL, "127.0.0.1", "localhost", 1)+"/cdn-cgi/trace" {
+		t.Fatalf("backup = %+v, %v", b, err)
+	}
+	b, err = e.FindBackup(context.Background(), e.Cfg.Target("lo"))
+	if b != nil || err == nil || err.Error() != "127.0.0.1 cannot serve localhost: it answered HTTP 403" {
+		t.Errorf("backup = %+v, err = %v; want the refusal named", b, err)
+	}
+	if _, refused := e.Budget.Refused("lo"); refused {
+		t.Error("a refusal by the reserved address marked the target as refused")
+	}
+}
+
+func TestFindBackupWithoutAWay(t *testing.T) {
+	srv := rangeServer(t)
+	e := testEnv(t, fmt.Sprintf("  - {name: lo, kind: http_parallel, url: %q, families: [ipv4]}\n", srv.URL))
+	if b, err := e.FindBackup(context.Background(), e.Cfg.Target("lo")); b != nil || err != nil {
+		t.Errorf("no plugin: %+v, %v", b, err)
+	}
+	e = testEnv(t, fmt.Sprintf("  - {name: lo, kind: http_parallel, url: %q, families: [ipv4]}\nplugins: {alt_path: {addresses: {other.example: 192.0.2.1}}}\n", srv.URL))
+	if b, err := e.FindBackup(context.Background(), e.Cfg.Target("lo")); b != nil || err != nil {
+		t.Errorf("another name's address: %+v, %v", b, err)
+	}
+}
+
+// A re-test to a reserved address says which address it used.
+func TestBackupRetestToAReservedAddress(t *testing.T) {
+	srv := rangeServer(t)
+	e := addressEnv(t, srv)
+	bad := &record.Conn{Batch: "b-0007", Target: "lo", Group: "g", Family: "ipv4", Remote: srv.Listener.Addr().String()}
+	b, err := e.FindBackup(context.Background(), e.Cfg.Target("lo"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	res := e.FollowUps(context.Background(), FollowUpSpec{Target: e.Cfg.Target("lo"), Conn: bad, Backup: b})
+	r := res.Retests[len(res.Retests)-1]
+	if r.Kind != record.RetestAltPath || r.Server != "127.0.0.1" || r.Line != record.LineUnproven ||
+		r.Note != "to 127.0.0.1; not shown to use the other line" {
+		t.Errorf("re-test = %+v", r)
+	}
+	if !res.Batches[len(res.Batches)-1].Backup {
+		t.Error("the batch is not marked as one over the second line")
 	}
 }

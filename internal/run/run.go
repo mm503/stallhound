@@ -57,7 +57,10 @@ type runState struct {
 	// lastStart is when each target's latest batch started, for pacing
 	// follow-ups.
 	lastStart map[string]time.Time
-	once      map[string]bool // keys of notes and skips already given
+	// backups is how each target is reached over the second line. It is set
+	// in pre-flight and only read after.
+	backups map[string]*probe.Backup
+	once    map[string]bool // keys of notes and skips already given
 }
 
 func (s *runState) emit(e Event) {
@@ -113,7 +116,7 @@ func (s *runState) note(format string, a ...any) {
 // batch it cut short, and assesses what finished.
 func (r *Runner) Run(ctx context.Context, p Plan) *Report {
 	start := time.Now()
-	st := &runState{r: r, idleRTT: map[string]*float64{}, lastStart: map[string]time.Time{}, once: map[string]bool{},
+	st := &runState{r: r, idleRTT: map[string]*float64{}, lastStart: map[string]time.Time{}, once: map[string]bool{}, backups: map[string]*probe.Backup{},
 		rep: &Report{Link: r.Link, ConfigPath: r.ConfigPath, Options: r.Opts, Pings: map[string]*PingSummary{}}}
 
 	st.emit(Phase{"pre-flight"})
@@ -175,6 +178,9 @@ func (r *Runner) Run(ctx context.Context, p Plan) *Report {
 	gw0 := r.gateway(ctx, st)
 	opticsRx, opticsLow := r.optics(ctx, st)
 	r.idlePings(ctx, st, p.Pings)
+	if r.Opts.FollowUps {
+		r.findBackups(ctx, st, p.Downloads)
+	}
 
 	r.rounds(ctx, st, p)
 	if len(p.Longs) > 0 && ctx.Err() == nil {
@@ -218,7 +224,7 @@ func (r *Runner) Run(ctx context.Context, p Plan) *Report {
 	// address, which the verdict about them has to say.
 	var refused []assess.Refusal
 	for _, b := range rep.Batches {
-		if b.Refused != 0 && !slices.ContainsFunc(refused, func(x assess.Refusal) bool { return x.Target == b.Target.Name }) {
+		if b.Refused != 0 && !b.Backup && !slices.ContainsFunc(refused, func(x assess.Refusal) bool { return x.Target == b.Target.Name }) {
 			refused = append(refused, assess.Refusal{Target: b.Target.Name, Code: b.Refused})
 		}
 	}
@@ -326,6 +332,27 @@ func (r *Runner) validate(ctx context.Context, st *runState, p Plan) Plan {
 		}
 	}
 	return p
+}
+
+// findBackups works out how each target is reached over the second line, and
+// says why when a reserved address cannot serve one.
+func (r *Runner) findBackups(ctx context.Context, st *runState, ts []*config.Target) {
+	var wg sync.WaitGroup
+	for _, t := range ts {
+		wg.Go(func() {
+			b, err := r.Env.FindBackup(ctx, t)
+			switch {
+			case ctx.Err() != nil:
+			case err != nil:
+				st.skip("backup line test of "+t.Name, err.Error())
+			case b != nil:
+				st.mu.Lock()
+				st.backups[t.Name] = b
+				st.mu.Unlock()
+			}
+		})
+	}
+	wg.Wait()
 }
 
 // se429 reports whether err is a target's refusal (HTTP 429 or 403), and
@@ -733,7 +760,7 @@ func nextSteps(rep *Report, capturing bool) []string {
 		}
 	}
 	for _, b := range rep.Batches {
-		if name != "" && b.Refused != 0 && b.Target.Name == name {
+		if name != "" && b.Refused != 0 && !b.Backup && b.Target.Name == name {
 			rep.WaitFor = name
 		}
 	}

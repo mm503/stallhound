@@ -94,6 +94,9 @@ func (e *Env) FollowUps(ctx context.Context, s FollowUpSpec) FollowUpResult {
 		})
 		if i := len(out.Batches) - 1; i >= 0 && out.Batches[i].Line != "" {
 			r := &out.Retests[i]
+			if s.Backup.Server.IsValid() {
+				r.Server = s.Backup.Server.String()
+			}
 			if r.Line = out.Batches[i].Line; r.Line == record.LineUnproven {
 				r.Note += "; not shown to use the other line"
 			}
